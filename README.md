@@ -2,53 +2,46 @@
 
 **Explore your Apple Health export in plain English, on your own computer.**
 
-Ask “Show my last run”, open the workout, and trace the route point by point. Or compare your training across months, check which days have sleep records, and see where measurements are missing.
+Talk to It imports an Apple Health ZIP or XML into a local DuckDB database so you can ask plain-English questions in Chat, inspect interactive workout routes, and track steps, activity rings and training volume on Dashboard. Built-in questions and the synthetic demo run locally with no model download, API key or personal export.
 
 [Try the demo](#try-the-demo) · [Import your data](#import-your-data) · [Using the app](#using-the-app) · [Privacy](#privacy) · [Contributing](CONTRIBUTING.md) · [Developer guide](docs/ENGINEERING.md)
 
-![3D route and linked elevation profile with the section from 10:51 to 30:34 highlighted in yellow](docs/images/route-explorer.png)
+<p align="center">
+  <a href="docs/images/chat-run-phone.png"><img src="docs/images/chat-run-phone.png" width="31%" alt="Chat answer to Show my last run showing a 46-minute, 8.5 km run on 5 June 2026 with heart rate, energy, elevation gain and an Open workout details link"></a>
+  <a href="docs/images/chat-steps-phone.png"><img src="docs/images/chat-steps-phone.png" width="31%" alt="Chat answer to Show my daily steps this month showing ten daily totals and 10,100 steps selected on 10 June 2026"></a>
+  <a href="docs/images/dashboard-phone.png"><img src="docs/images/dashboard-phone.png" width="31%" alt="Dashboard showing 65,221 steps for 4–10 June 2026, 10,100 steps on 10 June, Draft in Chat and Activity Rings"></a>
+</p>
 
-*The yellow section of this synthetic 8.5 km run covers 3.6 km in 19 min 43 s, including two minutes at the same location (hatched band). It ends 35 m lower than it starts. This view exaggerates height 20×.*
+*Synthetic ten-day demo (`make demo`, 1–10 June). Ask **Show my last run** to inspect the 5 June 8.5 km run and open its workout details. Ask **Show my daily steps this month** to step through daily totals ending at 10,100 on 10 June. Switch to **Dashboard** to see the 65,221 seven-day total for 4–10 June alongside Activity Rings, or choose **Draft in Chat** to prefill an average-steps question. Select any screenshot to open the full PNG.*
 
 ## Try the demo
 
-Both demos use temporary synthetic data through the real importer. No personal export, API key or model download is needed. Each blocks model calls, changes to settings and additional imports.
+Run the local synthetic demo on macOS or Linux with Bash, Make, [uv](https://docs.astral.sh/uv/), Python 3.12+ and Node 20.x (at least 20.19, with `npm` running on that Node 20 runtime). If another Node version is first on `PATH`, switch with your version manager (such as `nvm install`) or prepend your Node 20 `bin` directory before `make install`. An authenticated GitHub CLI (`gh auth login`) is only needed for the clone command below. If you already have the source, start from the repository root at `make install` with no GitHub account required.
 
-Talk to It runs from source on macOS or Linux with Bash, Make, [uv](https://docs.astral.sh/uv/), Python 3.12+ and Node 20.x (at least 20.19, with `npm` running on that Node 20 runtime). An authenticated GitHub CLI (`gh auth login`) is only for the example clone step below; if you already have the source, start from the repository root at `make install`—no GitHub account is needed to run the local synthetic demo. If another Node version is first on `PATH`, use your version manager (such as `nvm install`) or prepend your Node 20 `bin` directory before `make install`.
+Both demos load temporary synthetic data through the real importer and need no personal export, API key or model download. Each blocks model calls, changes to settings and additional imports.
 
 ```sh
 gh repo clone Collaboration95/talktoit
 cd talktoit
 make install
 make doctor
-```
-
-Choose one demo.
-
-The ten-day demo covers 1 to 10 June with three workouts and two saved GPS routes, including the 5 June run.
-
-```sh
 make demo
 ```
 
-The 94-day demo runs from 9 March to 10 June with 44 workouts and four saved GPS routes, including the 5 June run. Ask **Top 5 runs by distance** to see runs from 11.4 km on 17 May down to 8.0 km. Ask **Compare my training this month vs last month** to compare June's 3 sessions through 10 June against May's 16.
+Open the printed loopback URL. The ten-day demo covers 1 to 10 June with three workouts and two saved GPS routes, including the 5 June run. Press Ctrl-C to stop the demo and remove its temporary database and history.
 
-Ask **Average daily steps from 19 May 2026 to 25 May 2026** to see 8,937 steps per day with readings (53,622 steps over six days). The recorded zero on 19 May counts, while 20 May has no reading and is left out.
+1. Ask **Show my last run** to see the 46-minute, 8.5 km run on 5 June, or ask **Show my daily steps this month** (10,100 steps on 10 June) and switch to **Dashboard** to see the 65,221 seven-day total for 4–10 June and **Draft in Chat**. Ask **Show my last 5 workouts** (in the ten-day demo this lists all three sessions), open any workout by title, or filter by activity and source in **Dashboard** under **All**.
+2. From the 5 June run, choose **Open workout details** and **Expand route** (shown as an icon on a phone). Drag to rotate, try **Overhead** (**2D** on narrow screens), or play the 20-second tour. Watch the marker pause halfway through. The hatched band shows two minutes of samples at the same location.
+3. Tap the elevation profile, choose **Measure**, then tap another point. Read the elapsed time, distance and net elevation change for the yellow section. Choose **Height ×20** to see the same section at **×1**. The recorded elevation and measurements stay the same. **Clear** leaves the second point selected. Press **Esc** twice to return to chat.
 
-```sh
-make demo-history
-```
+![3D route and linked elevation profile with the section from 10:51 to 30:34 highlighted in yellow](docs/images/route-explorer.png)
 
-Open the printed loopback URL. Press Ctrl-C to stop the demo and remove its temporary database and history.
-
-1. In either demo, ask **Show my last run** to see the 46-minute, 8.5 km run on 5 June. Choose **Open workout details** and **Expand route** (shown as an icon on a phone). Drag to rotate, try **Overhead** (**2D** on narrow screens), or play the 20-second tour. Watch the marker pause halfway through. The hatched band shows two minutes of samples at the same location.
-2. Tap the profile, choose **Measure**, then tap another point. Read the elapsed time, distance and net elevation change for the yellow section. Choose **Height ×20** to see the same section at **×1**. The recorded elevation and measurements stay the same. **Clear** leaves the second point selected. Press **Esc** twice to return to chat.
-3. Ask **Show my last 5 workouts** (in the ten-day demo this lists all three sessions). Each title opens the workout. You can also filter by activity and source in **Dashboard** under **All**.
+*The yellow section of this synthetic 8.5 km run covers 3.6 km in 19 min 43 s, including two minutes at the same location (hatched band). It ends 35 m lower than it starts. This view exaggerates height 20×.*
 
 <details>
-<summary>Follow a measurement from Chat to Dashboard (ten-day demo)</summary>
+<summary>Follow a measurement from Chat to Dashboard on desktop (ten-day demo)</summary>
 
-These screenshots and **All** totals come from the ten-day demo (`make demo`). Ask **Show my daily steps this month**. Use the arrows above the chart to move between days. The demo ends on 10 June, with 10,100 steps that day. Step totals include all sources, so two devices can count the same steps.
+These desktop screenshots and **All** totals come from the ten-day demo (`make demo`). Ask **Show my daily steps this month**. Use the arrows above the chart to move between days. The demo ends on 10 June, with 10,100 steps that day. Step totals include all sources, so two devices can count the same steps.
 
 ![A chat answer with ten daily step totals and 10 June selected](docs/images/daily-steps.png)
 
@@ -57,6 +50,14 @@ Open **Dashboard** and choose **All**. The steps card shows the same 10,100 step
 ![Dashboard with 65,221 steps over seven days, activity rings for 10 June and 53.5 km from two workouts](docs/images/dashboard.png)
 
 </details>
+
+For a 94-day synthetic dataset covering 9 March to 10 June (44 workouts and four saved GPS routes, including the 5 June run), run the history demo instead.
+
+```sh
+make demo-history
+```
+
+Ask **Top 5 runs by distance** to see runs from 11.4 km on 17 May down to 8.0 km. Ask **Compare my training this month vs last month** to compare June's 3 sessions through 10 June against May's 16. Ask **Average daily steps from 19 May 2026 to 25 May 2026** to see 8,937 steps per day with readings (53,622 steps over six days). The recorded zero on 19 May counts, while 20 May has no reading and is left out.
 
 ## Import your data
 
@@ -74,7 +75,7 @@ make ingest EXPORT_PATH="/path/to/Health export.zip" INCLUDE_ROUTES=1
 make run
 ```
 
-New imports keep route annotations out of workout details and workout elevation. Selecting a ZIP still sends the whole ZIP to the computer running Talk to It, while GPX coordinate inclusion is controlled independently by **Include GPS routes** or `INCLUDE_ROUTES=1`. This protects new imports only: if a prior import mixed route annotations into the workout details, import the original export again to rebuild corrected results.
+New imports keep route annotations out of workout details and workout elevation. Selecting a ZIP still sends the whole ZIP to the computer running Talk to It, while GPX coordinate inclusion is controlled independently by **Include GPS routes** or `INCLUDE_ROUTES=1`. This protects new imports only. If a prior import mixed route annotations into the workout details, import the original export again to rebuild corrected results.
 
 For an unpacked export, `make ingest EXPORT_PATH=/path/to/apple_health_export/export.xml` reads routes on demand. Keep the `workout-routes` folder beside the XML. A browser upload of XML alone has no access to companion files.
 
@@ -172,7 +173,7 @@ See [the example configuration](.env.example) for the supported entries. Without
 | `LLM_MODEL` | no | `llama-3.3-70b-versatile` | Groq model name (alias `GROQ_MODEL`) |
 | `LITERT_BASE_URL` | no | `http://127.0.0.1:9379/v1` | LiteRT-LM loopback base URL |
 | `LITERT_MODEL` | no | `gemma4-e2b` | LiteRT-LM model name |
-| `LITERT_SERVE_CMD` | no | `litert-lm serve …` | Override LiteRT serve command (e.g. custom binary path). Fallback: `~/litert-lm/.venv/bin/litert-lm` |
+| `LITERT_SERVE_CMD` | no | `litert-lm serve …` | Override LiteRT serve command (e.g. custom binary path). Falls back to `~/litert-lm/.venv/bin/litert-lm`. |
 | `TTI_INGEST_WORKERS` | no | `auto` | V2 worker count, with explicit values clamped to 1–8. |
 | `TTI_INGEST_FALLBACK_LEGACY` | no | `0` | Set to `1` to retry with the legacy parser if V2 compatibility checks fail. |
 | `TTI_PROVIDER_MODE` | no | `local_only` | Controls which requests a hosted provider can receive (process environment only). See [Privacy](#privacy). |
