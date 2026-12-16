@@ -7,8 +7,8 @@ import json
 import os
 import socket
 import time
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -237,6 +237,24 @@ def _forbidden(*_args: object, **_kwargs: object) -> NoReturn:
     raise RuntimeError("network_or_provider_denied")
 
 
+@contextmanager
+def _disable_dotenv_defaults() -> Generator[None]:
+    """Skip repository .env discovery during synthetic benchmark runs."""
+    from app.llm import client as llm_client
+
+    with llm_client._env_lock:  # pyright: ignore[reportPrivateUsage]
+        previous_loaded = llm_client._env_loaded  # pyright: ignore[reportPrivateUsage]
+        previous_defaults = llm_client._file_defaults  # pyright: ignore[reportPrivateUsage]
+        llm_client._env_loaded = True  # pyright: ignore[reportPrivateUsage]
+        llm_client._file_defaults = None  # pyright: ignore[reportPrivateUsage]
+    try:
+        yield
+    finally:
+        with llm_client._env_lock:  # pyright: ignore[reportPrivateUsage]
+            llm_client._env_loaded = previous_loaded  # pyright: ignore[reportPrivateUsage]
+            llm_client._file_defaults = previous_defaults  # pyright: ignore[reportPrivateUsage]
+
+
 async def run_http() -> tuple[dict[MetricName, float], dict[Panel, int], int]:
     """Exercise real lifespan/routes, denying network, inference and model startup.
 
@@ -245,10 +263,6 @@ async def run_http() -> tuple[dict[MetricName, float], dict[Panel, int], int]:
     """
     if Path(os.environ["TTI_APP_STATE_PATH"]).exists():
         raise RuntimeError("synthetic_app_state_not_fresh")
-    from app import main
-    from app.api import chat
-    from app.db.dashboard_cache import clear_dashboard_cache
-    from app.llm import litert
 
     gateway = Mock(spec=ProviderGateway)
     gateway.client = Mock()
@@ -264,6 +278,12 @@ async def run_http() -> tuple[dict[MetricName, float], dict[Panel, int], int]:
     metrics: dict[MetricName, float] = {}
     counts: dict[Panel, int] = {}
     with ExitStack() as stack:
+        stack.enter_context(_disable_dotenv_defaults())
+        from app import main
+        from app.api import chat
+        from app.db.dashboard_cache import clear_dashboard_cache
+        from app.llm import litert
+
         stack.enter_context(patch.object(main, "make_provider_gateway", return_value=gateway))
         stack.enter_context(patch.object(chat, "get_gateway_for_config", return_value=gateway))
         for method in ("ensure_running", "health", "stop"):
@@ -357,11 +377,12 @@ def main() -> None:
     """Emit only a validated metric payload to the private parent pipe."""
     if os.environ.get("TTI_BENCH_SYNTHETIC") != "1":
         raise RuntimeError("synthetic_environment_required")
-    # HTTP runs first so local query scans cannot prewarm app-level caches.
-    http_metrics, requests, network_calls = asyncio.run(run_http())
-    query_metrics, plans, variants = run_queries(
-        include_plans=os.environ.get("TTI_BENCH_PLAN_MATRIX", "1") == "1"
-    )
+    with _disable_dotenv_defaults():
+        # HTTP runs first so local query scans cannot prewarm app-level caches.
+        http_metrics, requests, network_calls = asyncio.run(run_http())
+        query_metrics, plans, variants = run_queries(
+            include_plans=os.environ.get("TTI_BENCH_PLAN_MATRIX", "1") == "1"
+        )
     print(
         WorkloadResult(
             metrics={**http_metrics, **query_metrics},

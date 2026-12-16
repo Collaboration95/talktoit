@@ -14,6 +14,12 @@ def test_narration_projection_is_an_allowlist() -> None:
             "activity_type": "Running",
             "duration_minutes": 42.6,
             "gps_route": {"points": [[1.2, 3.4]]},
+            "route_elevations_m": [10.0, 12.0],
+            "route_elapsed_s": [0.0, 60.0],
+            "route_segment_starts": [1],
+            "route_track_distance_m": [0.0, 12.5],
+            "elapsed_s": [0.0, 60.0],
+            "gpx_timestamps": ["2135-06-05T07:00:00Z", "2135-06-05T07:01:00Z"],
             "file_path": "/private/health/export.xml",
             "metadata": {"serial": "device-secret"},
             "source_path": "/private/health/route.gpx",
@@ -114,8 +120,12 @@ def test_each_success_template_projects_bounded_useful_facts() -> None:
         },
     )
 
-    assert ranked["rows"][0]["value"] == 10.0
-    assert len(trend["representative_points"]) == 8
+    rows = ranked["rows"]
+    assert isinstance(rows, list)
+    first_row: object = rows[0]
+    assert isinstance(first_row, dict) and first_row["value"] == 10.0
+    points = trend["representative_points"]
+    assert isinstance(points, list) and len(points) == 8
     assert trend["bucket_count"] == 11
     assert trend["missing_bucket_count"] == 1
     assert summary["period_start"] == "2026-06-01"

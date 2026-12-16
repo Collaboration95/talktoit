@@ -33,13 +33,23 @@ _STOPWORDS = frozenset(
 
 # Semantic argument keys per tool. Cosmetic keys (labels, titles) and keys that
 # do not change the query result are excluded so identical intents written in
-# different words still verify equal.
+# different words still verify equal. A display unit changes the answer text, so
+# a miles answer is never reused for a km question or the reverse.
 _SIGNIFICANT_KEYS: dict[str, tuple[str, ...]] = {
-    "get_last_workout": ("activity_type", "min_duration_minutes"),
+    "get_last_workout": (
+        "activity_type",
+        "min_duration_minutes",
+        "start_date",
+        "end_date",
+        "distance_unit",
+    ),
     "get_top_workouts": ("activity_type", "metric", "n", "start_date", "end_date"),
+    "get_recent_workouts": ("activity_type", "n", "start_date", "end_date"),
+    "get_step_total": ("start_date", "end_date"),
+    "get_metric_average": ("metric_id", "start_date", "end_date"),
     "get_trend": ("metric_id", "granularity", "start_date", "end_date"),
     "get_sleep_trend": ("granularity", "start_date", "end_date"),
-    "get_period_summary": ("start_date", "end_date"),
+    "get_period_summary": ("start_date", "end_date", "activity_type", "distance_unit"),
     "get_comparison": (
         "this_start",
         "this_end",
@@ -48,7 +58,7 @@ _SIGNIFICANT_KEYS: dict[str, tuple[str, ...]] = {
         "activity_type",
         "metric_ids",
     ),
-    "get_fallback_answer": (),
+    "get_fallback_answer": ("text", "reason"),
 }
 
 

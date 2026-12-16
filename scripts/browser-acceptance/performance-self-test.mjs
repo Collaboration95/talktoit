@@ -9,7 +9,9 @@ import {
 } from "./performance-phase.mjs";
 import {
   capturePreviousCanvases,
+  chatRestoreNow,
   waitForRenderedPanels,
+  waitForRestoredChat,
 } from "./performance-render.mjs";
 
 const titles = {
@@ -20,8 +22,13 @@ const titles = {
   heart: "Resting Heart Rate",
   sleep: "Sleep Interval Coverage",
   sleep_stages: "Measured Sleep Stages",
-  capabilities: "Data Sources",
+  capabilities: "Metric Availability",
 };
+const capHeading = (
+  period,
+  { title = "Metric Availability", ariaLabel = `${title} (${period})` } = {},
+) =>
+  `<h2${ariaLabel !== null ? ` aria-label="${ariaLabel}"` : ""}><span aria-hidden="true">${title}</span><span aria-hidden="true">${period}</span></h2>`;
 const html = `<!doctype html><body><p id="loading">Pending panels</p><script>
 window.controllers=[];
 window.start=(urls)=>{window.sent=true;return urls.map(url=>{const controller=new AbortController();window.controllers.push(controller);return fetch(url,{signal:controller.signal}).then(r=>r.json()).catch(e=>({error:e.name}))})};
@@ -29,7 +36,7 @@ window.paint=()=>{document.body.innerHTML=${JSON.stringify(
   Object.entries(titles)
     .map(
       ([key, title]) =>
-        `<section><h2>${title}</h2>${["volume", "steps", "heart", "sleep"].includes(key) ? '<canvas width="10" height="10"></canvas>' : ""}${key === "workouts" ? "No workouts match this scope" : key === "capabilities" || key === "summary" ? "No data" : key === "sleep_stages" ? "Synthetic no stages" : ""}${key === "volume" ? '<button aria-pressed="true">week</button>' : ""}</section>`,
+        `<section>${key === "capabilities" ? capHeading("All imported data") : `<h2>${title}</h2>`}${["volume", "steps", "heart", "sleep"].includes(key) ? '<canvas width="10" height="10"></canvas>' : ""}${key === "workouts" ? "No workouts match this scope" : key === "capabilities" || key === "summary" ? "No data" : key === "sleep_stages" ? "Synthetic no stages" : ""}${key === "volume" ? '<button aria-pressed="true">week</button>' : ""}</section>`,
     )
     .join(""),
 )}};
@@ -176,6 +183,150 @@ try {
   await waitForRenderedPanels(summaryPage, {
     bodies: async () => ({ summary: { days: [] } }),
   });
+  const capPhase = {
+    bodies: async () => ({
+      capabilities: {
+        capabilities: [
+          { name: "steps", present: true, state: "available" },
+          { name: "hrv", present: false, state: "unavailable" },
+        ],
+      },
+    }),
+  };
+  const capList =
+    '<ul aria-label="Metric availability"><li>Steps <span aria-hidden="true">✓</span> <span class="sr-only">Available</span></li><li>HRV (SDNN) Unavailable</li></ul>';
+  for (const [reason, heading] of [
+    ["stale capabilities period", capHeading("25 Dec 2024 to 31 Dec 2024")],
+    [
+      "wrong visible subtitle with matching aria-label",
+      capHeading("25 Dec 2024 to 31 Dec 2024", {
+        ariaLabel: "Metric Availability (All imported data)",
+      }),
+    ],
+    [
+      "wrong aria-label with matching visible spans",
+      capHeading("All imported data", {
+        ariaLabel: "Metric Availability (25 Dec 2024 to 31 Dec 2024)",
+      }),
+    ],
+  ]) {
+    await summaryPage.setContent(`<section>${heading}${capList}</section>`);
+    await assert.rejects(
+      () => waitForRenderedPanels(summaryPage, capPhase),
+      (error) => error.name === "TimeoutError",
+      `${reason} must remain pending`,
+    );
+  }
+  await summaryPage.setContent(`<section>${capHeading("All imported data")}${capList}</section>`);
+  await waitForRenderedPanels(summaryPage, capPhase);
+  // Restore proof reads only the one Chat section and needs a visible drawn
+  // answer canvas. Short deadlines assert negative fixture states only, as
+  // above. Canvases marked data-ink are drawn once each fixture loads.
+  const question = "Show daily steps from 2024-01-01 to 2024-06-28";
+  const ink =
+    '<canvas data-ink width="300" height="150" aria-hidden="true"></canvas>';
+  const turn = (
+    text,
+    { expanded = "true", answer = `<p>Daily steps</p>${ink}`, wrap = "" } = {},
+  ) =>
+    `<div${wrap}><div><div><p tabindex="-1">${text}</p><button aria-expanded="${expanded}">Hide</button></div></div><div>${answer}</div><div aria-hidden="true"></div></div>`;
+  const chat = (inside, outside = "") =>
+    `${outside}<section aria-label="Chat"><div>${inside}</div></section>`;
+  const note = (text, role = "status", extra = "") =>
+    `<p role="${role}"${extra}>${text}</p>`;
+  const answered = (answer) => chat(turn(question, { answer }));
+  const load = async (content) => {
+    await summaryPage.setContent(content);
+    await summaryPage.evaluate(() => {
+      for (const canvas of document.querySelectorAll("canvas[data-ink]"))
+        canvas.getContext("2d").fillRect(0, 0, 10, 10);
+    });
+  };
+  for (const [reason, content] of [
+    ["live restore", chat(note("Checking your previous chat.") + turn(question))],
+    [
+      "history and draft copies",
+      chat(
+        `<textarea>${question}</textarea>`,
+        `<nav><p tabindex="-1">${question}</p></nav>`,
+      ),
+    ],
+    ["action-only answer", answered("<button>Copy answer</button>")],
+    ["undrawn canvas", answered(ink.replace(" data-ink", ""))],
+    ["0x0 canvas", answered(ink.replace('"300" height="150"', '"0" height="0"'))],
+    ["zero-width canvas", answered(ink.replace("<canvas", '<canvas style="width:0"'))],
+    ["hidden canvas", answered(`<div style="visibility:hidden">${ink}</div>`)],
+    ["aria-hidden answer", answered(`<div aria-hidden="true">${ink}</div>`)],
+    ["transparent turn", chat(turn(question, { wrap: ' style="opacity:0"' }))],
+  ]) {
+    await load(content);
+    await assert.rejects(
+      () => waitForRestoredChat(summaryPage, question),
+      (error) => error.name === "TimeoutError",
+      `${reason} must remain pending`,
+    );
+  }
+  for (const [reason, content, expected] of [
+    ["visible alert", chat(turn(question) + note("Failed", "alert")), "notice"],
+    ["chart error", answered(note("Chart could not load.", "alert")), "notice"],
+    ["reopen notice", chat(note("Couldn’t reopen this chat.")), "notice"],
+    [
+      "read-only conversation",
+      chat(turn(question) + '<div aria-label="Read-only conversation">R</div>'),
+      "notice",
+    ],
+    ["collapsed turn", chat(turn(question, { expanded: "false" })), "mismatch"],
+    ["extra turn", chat(turn(question) + turn("Other")), "mismatch"],
+    ["wrong question", chat(turn("Show daily steps")), "mismatch"],
+    [
+      "recovery answer",
+      answered(`<p>This saved answer could not be restored.</p>${ink}`),
+      "mismatch",
+    ],
+    [
+      "unavailable answer",
+      answered(`<p>This saved answer is unavailable.</p>${ink}`),
+      "mismatch",
+    ],
+    ["duplicate chat sections", chat(turn(question)) + chat(""), "mismatch"],
+    ["duplicate empty chat sections", chat("") + chat(""), "mismatch"],
+    ["extra answer canvas", answered(ink + ink), "mismatch"],
+    [
+      "extra undrawn answer canvas",
+      answered(ink + ink.replace(" data-ink", "")),
+      "mismatch",
+    ],
+    ["stray canvas outside answer", chat(turn(question) + ink), "mismatch"],
+    [
+      "restored beside hidden and outside notices",
+      chat(
+        turn(question) +
+          note("This chat uses a different import.", "status", " hidden") +
+          note("Failed", "alert", ' style="display:none"'),
+        note("Couldn’t reopen this chat.") + `<nav><p>${question}</p></nav>`,
+      ),
+      "restored",
+    ],
+  ]) {
+    await load(content);
+    assert.equal(
+      await waitForRestoredChat(summaryPage, question),
+      expected,
+      reason,
+    );
+  }
+  for (const [content, expected] of [
+    ["<main></main>", "absent"],
+    [chat(""), "empty"],
+    [chat("") + chat(""), "mismatch"],
+    [chat(turn(question)) + chat(""), "mismatch"],
+    [answered(ink + ink), "mismatch"],
+    [chat(note("Checking your previous chat.")), "checking"],
+    [chat(turn(question)), "restored"],
+  ]) {
+    await load(content);
+    assert.equal(await chatRestoreNow(summaryPage, question), expected);
+  }
   await summaryPage.close();
 
   // Actual aborted browser body, explicit superseding action and observed signal.
@@ -268,6 +419,7 @@ try {
   console.log(
     JSON.stringify({
       summaryCanvasControls: true,
+      restoredChatControls: true,
       chatUnmountAbortLedger: true,
       bodyAndRenderedBarrier: true,
       exactEight: true,

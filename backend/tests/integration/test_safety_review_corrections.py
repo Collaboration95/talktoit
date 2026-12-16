@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import duckdb
@@ -25,25 +26,42 @@ from tests.integration.test_dataset_crash_recovery import CHILD, _child, _env
 from tests.integration.test_dataset_snapshots import duration, exports
 
 
-@pytest.fixture
-def safety_dataset(tmp_path, monkeypatch):
+def _dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, compact: bool
+) -> tuple[DatasetLifecycle, AppStateRepository, list[Path]]:
     monkeypatch.setenv("TTI_DB_PATH", str(tmp_path / "health.duckdb"))
     monkeypatch.setenv("TTI_APP_STATE_PATH", str(tmp_path / "state.sqlite"))
     monkeypatch.setenv("TTI_INGEST_SHARDS", str(tmp_path / "shards"))
-    sources = exports(tmp_path)
+    sources = exports(tmp_path, compact=compact)
     _child(tmp_path, "import", sources[0])
     return DatasetLifecycle(), AppStateRepository(), sources
+
+
+@pytest.fixture
+def safety_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[DatasetLifecycle, AppStateRepository, list[Path]]:
+    """Lifecycle cases that read only each export's Running workout duration."""
+    return _dataset(tmp_path, monkeypatch, compact=True)
+
+
+@pytest.fixture
+def sample_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[DatasetLifecycle, AppStateRepository, list[Path]]:
+    """Chat and dashboard workers that query all three sample workouts."""
+    return _dataset(tmp_path, monkeypatch, compact=False)
 
 
 @pytest.mark.parametrize("branch", ["local", "remote", "preparation"])
 @pytest.mark.parametrize("worker_fails", [False, True])
 async def test_cancelled_http_worker_keeps_snapshot_until_actual_exit(
-    safety_dataset, monkeypatch, branch, worker_fails
+    sample_dataset, monkeypatch, branch, worker_fails
 ):
     from app.api import chat
     from app.main import create_app
 
-    lifecycle, repo, _ = safety_dataset
+    lifecycle, repo, _ = sample_dataset
     active = lifecycle.active()
     conversation = repo.create_conversation("Cancelled worker", active.dataset.id)
     entered, release, exited = threading.Event(), threading.Event(), threading.Event()
@@ -144,9 +162,9 @@ async def test_cancelled_http_worker_keeps_snapshot_until_actual_exit(
 
 @pytest.mark.parametrize("worker_fails", [False, True])
 async def test_standalone_orchestrator_profile_drains_before_snapshot_exit(
-    safety_dataset, monkeypatch, worker_fails
+    sample_dataset, monkeypatch, worker_fails
 ):
-    lifecycle, _, _ = safety_dataset
+    lifecycle, _, _ = sample_dataset
     entered, release, exited = threading.Event(), threading.Event(), threading.Event()
     connections, values = [], []
     real_profile = orchestrator_module.get_data_profile
@@ -199,12 +217,12 @@ async def test_standalone_orchestrator_profile_drains_before_snapshot_exit(
 @pytest.mark.parametrize("endpoint", ["summary", "workouts", "workouts/1"])
 @pytest.mark.parametrize("worker_fails", [False, True])
 async def test_cancelled_dashboard_worker_retains_borrowed_snapshot(
-    safety_dataset, monkeypatch, endpoint, worker_fails
+    sample_dataset, monkeypatch, endpoint, worker_fails
 ):
     from app.api import dashboard
     from app.main import create_app
 
-    lifecycle, _, _ = safety_dataset
+    lifecycle, _, _ = sample_dataset
     active = lifecycle.active()
     entered, release, exited = threading.Event(), threading.Event(), threading.Event()
     values = []
@@ -261,7 +279,9 @@ def test_sequential_official_imports_retire_idle_committed_copies(safety_dataset
         if ids:
             _child(tmp_path, "import", source)
         with dataset_snapshot() as snapshot:
-            ids.append(snapshot.dataset.id)
+            version = snapshot.dataset
+            assert version is not None
+            ids.append(version.id)
             assert duration(snapshot) == expected
             assert snapshot.export_root == source.parent
         for _ in range(2):
@@ -408,7 +428,7 @@ def test_retirement_startup_can_die_again_without_losing_proof(safety_dataset, t
         assert not oldest.database_path.exists()
 
 
-def leave_pending_retirement(lifecycle, tmp_path, sources):
+def leave_pending_retirement(lifecycle, tmp_path, sources) -> Path:
     """Release a superseded reader while the writer excludes its teardown."""
     context = dataset_snapshot()
     snapshot = context.__enter__()
@@ -416,7 +436,9 @@ def leave_pending_retirement(lifecycle, tmp_path, sources):
     _child(tmp_path, "import", sources[2])
     with lifecycle.writer_lock():
         context.__exit__(None, None, None)
-    return snapshot.database_path
+    database_path = snapshot.database_path
+    assert database_path is not None
+    return database_path
 
 
 @pytest.mark.parametrize(
@@ -494,9 +516,9 @@ def test_unknown_retirement_record_blocks_import_without_claiming_old_allocation
 
 
 def test_old_store_without_retirement_record_preserves_unproven_generations(
-    safety_dataset, tmp_path
+    sample_dataset, tmp_path
 ):
-    lifecycle, repo, sources = safety_dataset
+    lifecycle, repo, sources = sample_dataset
     original = lifecycle.active()
     # An interrupted precommit publication is complete but has never been a
     # retained committed pointer. A matching filename/manifest is insufficient.

@@ -6,7 +6,7 @@ Tests both the query logic directly and the HTTP endpoints via ASGI transport.
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import AsyncIterator, Iterator
 from datetime import date
 from pathlib import Path
 
@@ -36,17 +36,19 @@ def db() -> duckdb.DuckDBPyConnection:
 
 
 @pytest_asyncio.fixture
-async def client(db: duckdb.DuckDBPyConnection) -> AsyncClient:
+async def client(db: duckdb.DuckDBPyConnection) -> AsyncIterator[AsyncClient]:
     """HTTP client with DB dependency overridden to use the fixture DB."""
     from app.api.dashboard import _get_conn
 
-    def _override_get_conn() -> Generator[duckdb.DuckDBPyConnection, None, None]:
+    def _override_get_conn() -> Iterator[duckdb.DuckDBPyConnection]:
         yield db
 
     app.dependency_overrides[_get_conn] = _override_get_conn
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
-        yield c
-    app.dependency_overrides.pop(_get_conn, None)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            yield c
+    finally:
+        app.dependency_overrides.pop(_get_conn, None)
 
 
 # ---------------------------------------------------------------------------
@@ -202,23 +204,24 @@ def test_sleep_trend(db: duckdb.DuckDBPyConnection) -> None:
     assert non_null_count >= 2
 
 
-def test_sleep_endpoint_converts_each_interval_endpoint_once(
+def test_sleep_endpoint_converts_only_the_first_start_per_observed_day(
     db: duckdb.DuckDBPyConnection, monkeypatch
 ) -> None:
-    """Sleep bucketing converts each interval's start and end only once."""
+    """Overlaps on the same local day reuse one bucket and midnight boundary."""
     from app.api import dashboard
     from app.db import queries
 
-    row_count = db.execute(
+    # One hundred short intervals nested in the existing 5 June coverage.
+    db.execute(
         """
-        SELECT COUNT(*)
-        FROM records
-        WHERE type = 'HKCategoryTypeIdentifierSleepAnalysis'
-          AND source_name != 'AutoSleep'
-          AND start_date >= ? AND start_date < ?
-        """,
-        [*utc_bounds(date(2026, 6, 1), date(2026, 6, 10), DEFAULT_TZ)],
-    ).fetchone()[0]
+        INSERT INTO records (id, type, source_name, start_date, end_date, text_value)
+        SELECT 10000 + i, 'HKCategoryTypeIdentifierSleepAnalysis', 'Watch',
+               TIMESTAMP '2026-06-04 17:00:00' + i * INTERVAL 1 MINUTE,
+               TIMESTAMP '2026-06-04 17:05:00' + i * INTERVAL 1 MINUTE,
+               'HKCategoryValueSleepAnalysisAsleepCore'
+        FROM range(100) sample(i)
+        """
+    )
     calls = 0
     original_to_local_dt = queries.to_local_dt
 
@@ -232,8 +235,11 @@ def test_sleep_endpoint_converts_each_interval_endpoint_once(
         granularity="day", start=date(2026, 6, 1), end=date(2026, 6, 10), conn=db, repo=None
     )
 
-    assert response.series
-    assert calls == row_count * 2
+    assert {p.bucket: p.value for p in response.series if p.value is not None} == {
+        "2026-06-05": 7.5,
+        "2026-06-08": 7.0,
+    }
+    assert calls == 2
 
 
 def test_capabilities_fixture(db: duckdb.DuckDBPyConnection) -> None:

@@ -13,14 +13,51 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import NotRequired, TypedDict, cast
 
 from run import check, ready, stop
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-GIT = shutil.which("git")
-NODE = shutil.which("node")
-check(GIT and NODE, "required-tools")
+
+
+class CommandReceipt(TypedDict):
+    """Subprocess execution metadata recorded in the private receipt."""
+
+    stage: str
+    argv: list[str]
+    exit: int
+
+
+class Receipt(TypedDict):
+    """Private performance acceptance receipt."""
+
+    qualification: bool
+    production_head: str
+    source_checkout_head: str
+    harness_head: str
+    method_sha256: str
+    production_identities: dict[str, str]
+    locks_sha256: dict[str, str]
+    commands: list[CommandReceipt]
+    cleanup: bool
+    method_review_sha256: NotRequired[str]
+    corpus_sha256: NotRequired[str]
+    parity_verified: NotRequired[bool]
+    failure: NotRequired[str]
+    exit_code: NotRequired[int]
+
+
+def _require_tool(name: str) -> str:
+    """Resolve a required local executable or raise the fixed criterion."""
+    path = shutil.which(name)
+    if not path:
+        raise RuntimeError("required-tools")
+    return path
+
+
+GIT = _require_tool("git")
+NODE = _require_tool("node")
 
 
 def git(source: Path, *args: str) -> str:
@@ -35,6 +72,8 @@ def main() -> int:
     parser.add_argument("--production-head", required=True)
     parser.add_argument("--role", choices=["main", "reference"], default="main")
     parser.add_argument("--toggle-count", choices=["1", "8"], default="1")
+    # 1 declares a build that restores Chat across tabs. It is never inferred.
+    parser.add_argument("--chat-resume", choices=["0", "1"], required=True)
     parser.add_argument(
         "--mode", choices=["functional", "qualification"], default="functional"
     )
@@ -42,6 +81,10 @@ def main() -> int:
     parser.add_argument("--channel", choices=["chrome", "chromium"], default="chromium")
     parser.add_argument("--artifacts", type=Path, required=True)
     args = parser.parse_args()
+    check(
+        args.toggle_count == ("8" if args.role == "reference" else "1"),
+        "role-toggle-count",
+    )
     check(sys.version_info[:2] == (3, 12), "python-3-12-required")
     check(
         subprocess.check_output([NODE, "--version"], text=True).startswith("v20."),  # noqa: S603 - resolved executable and fixed argv; no shell.
@@ -53,7 +96,7 @@ def main() -> int:
         and git(source, "rev-parse", args.production_head) == args.production_head,
         "exact-production-head-required",
     )
-    identities = {}
+    identities: dict[str, str] = {}
     for item in [
         "backend/app",
         "frontend/src",
@@ -66,9 +109,9 @@ def main() -> int:
             "production-source-tree-mismatch",
         )
         check(
-            subprocess.run(
+            subprocess.run(  # noqa: S603 - resolved executable and fixed argv; no shell.
                 [GIT, "diff", "--quiet", "HEAD", "--", item], cwd=source
-            ).returncode  # noqa: S603 - resolved executable and fixed argv; no shell.
+            ).returncode
             == 0,
             "product-source-dirty",
         )
@@ -92,15 +135,23 @@ def main() -> int:
         b"".join(p.name.encode() + b"\x00" + p.read_bytes() for p in method_files)
     ).hexdigest()
     if args.mode == "qualification":
+        raw: object = (
+            json.loads(args.method_review.read_text()) if args.method_review else None
+        )
+        review: dict[str, object] = (
+            cast(dict[str, object], raw) if isinstance(raw, dict) else {}
+        )
+        check(review.get("status") == "PASS", "independent-method-review-required")
+        # Only a review of this exact v2 digest can authorize the costly import.
         check(
-            args.method_review
-            and json.loads(args.method_review.read_text())["status"] == "PASS",
-            "independent-method-review-required",
+            review.get("protocol") == "body-render-v2"
+            and review.get("protocol_sha256") == method_hash,
+            "reviewed-protocol-required",
         )
         check(
-            subprocess.run(
+            subprocess.run(  # noqa: S603 - resolved executable and fixed argv; no shell.
                 [GIT, "diff", "--quiet", "HEAD", "--", str(HERE)], cwd=ROOT
-            ).returncode  # noqa: S603 - resolved executable and fixed argv; no shell.
+            ).returncode
             == 0,
             "committed-harness-required",
         )
@@ -108,7 +159,7 @@ def main() -> int:
     artifacts.mkdir(parents=True, exist_ok=False)
     private = artifacts / "private"
     private.mkdir(mode=448)
-    receipt = {
+    receipt: Receipt = {
         "qualification": args.mode == "qualification",
         "production_head": args.production_head,
         "source_checkout_head": git(source, "rev-parse", "HEAD"),
@@ -150,13 +201,16 @@ def main() -> int:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     env["TTI_ACCEPTANCE_PORT"] = str(port)
-    server = None
-    node = None
+    server: subprocess.Popen[bytes] | None = None
+    node: subprocess.Popen[str] | None = None
     exit_code = 1
     try:
         sys.path.insert(0, str(source / "backend"))
+        # The benchmark owns the verifier for this synthetic corpus.
         from app.bench.corpus import CASES, write_corpus
-        from app.bench.synthetic import _verify_import
+        from app.bench.synthetic import (
+            _verify_import,  # pyright: ignore[reportPrivateUsage]
+        )
 
         case = CASES["representative" if args.mode == "qualification" else "small"]
         env.update(
@@ -218,6 +272,8 @@ def main() -> int:
                 method_hash,
                 "--toggle-count",
                 args.toggle_count,
+                "--chat-resume",
+                args.chat_resume,
             ]
             if args.channel == "chrome":
                 command += ["--channel", "chrome"]

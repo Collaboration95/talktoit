@@ -1,4 +1,4 @@
-"""CLI entry point for ingestion: ``python -m app.ingest.run <export.xml>``.
+"""Import a local Apple Health export.xml or export.zip with optional route samples.
 
 Wired to ``make ingest EXPORT_PATH=...`` in the root Makefile.
 
@@ -8,6 +8,7 @@ Environment variables:
     TTI_INGEST_ROWGROUP: Parquet row group size (default: 100000)
     TTI_INGEST_COMPRESSION: Parquet compression codec (default: snappy)
     TTI_INGEST_PARITY: Run parity check against legacy parser (default: 0)
+    TTI_IMPORT_MAX_BYTES: Limit for each ZIP and its uncompressed XML (default: 2 GiB)
 """
 
 from __future__ import annotations
@@ -23,14 +24,18 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app.db.connection import connect, resolve_db_path
-from app.db.data_profile import DataProfile, get_data_profile
+from app.db.data_profile import DataProfile, analytic_profile, get_receipt_profile
 from app.db.dataset_lifecycle import DatasetLifecycle
 from app.db.migrate import migrate
+from app.ingest.compatibility import require_supported_rows
 from app.ingest.coordinator import resolve_worker_count
+from app.ingest.health_archive import HealthArchive, HealthArchiveError
 from app.observability import configure_logging
 from app.state.app_state import AppStateRepository
 from app.state.diagnostics import safe_record
 from app.state.import_artifacts import (
+    INVALID_ARCHIVE,
+    MAX_IMPORT_BYTES,
     ImportOperation,
     cleanup_artifact,
     current_operation,
@@ -61,11 +66,12 @@ def _cleanup_staging(path: Path) -> None:
         cleanup_artifact(operation, path.parent)
 
 
-def _read_data_profile(target_path: Path) -> DataProfile:
-    """Read the coverage profile of the database that just became active."""
+def _read_data_profile(target_path: Path) -> tuple[DataProfile, DataProfile]:
+    """Read the receipt the manifest records and the analytical profile reports show."""
     profile_conn = connect(target_path, read_only=True)
     try:
-        return get_data_profile(profile_conn)
+        receipt = get_receipt_profile(profile_conn)
+        return receipt, analytic_profile(profile_conn, receipt)
     finally:
         profile_conn.close()
 
@@ -116,7 +122,12 @@ def _main_impl() -> None:
         prog="python -m app.ingest.run",
         description="Import an Apple Health export into the local DuckDB database.",
     )
-    parser.add_argument("xml_path", type=Path)
+    parser.add_argument("export_path", type=Path, help="Apple Health export.xml or export.zip")
+    parser.add_argument(
+        "--include-routes",
+        action="store_true",
+        help="Keep sampled GPS coordinates and elevations in the local database (ZIP only)",
+    )
     parser.add_argument("--legacy", action="store_true", help="Use the original lxml parser")
     parser.add_argument("--dry-run-report", action="store_true", help="Print a validation report")
     parser.add_argument(
@@ -126,20 +137,39 @@ def _main_impl() -> None:
         "--workers", type=int, default=None, help="Number of V2 workers (default: auto)"
     )
     args = parser.parse_args()
+    source: Path = args.export_path
+    if not source.is_file():
+        parser.error("Choose an existing Apple Health export file.")
+    if source.suffix.lower() != ".zip":
+        if args.include_routes:
+            parser.error("--include-routes is only for ZIP exports.")
+        _ingest_export(source, args)
+        return
+
+    operation = current_operation()
+    if operation is None:
+        raise RuntimeError("Import ownership is required")
+    try:
+        with HealthArchive(source, max_bytes=MAX_IMPORT_BYTES) as archive:
+            if not args.dry_run_report:
+                with operation.upload_writer(operation.upload_path) as output:
+                    archive.write_xml(output)
+            _ingest_export(operation.upload_path, args, archive=archive)
+    except HealthArchiveError:
+        # Leave member names and any underlying exception out of user-facing output.
+        parser.exit(3, f"{INVALID_ARCHIVE}\n")
+
+
+def _ingest_export(
+    xml_path: Path, args: argparse.Namespace, *, archive: HealthArchive | None = None
+) -> None:
+    """Run the same staged ingestion for a standalone XML or a private ZIP member."""
     legacy_mode = bool(args.legacy)
     dry_run_report = bool(args.dry_run_report)
     report_json = bool(args.report_json)
-    xml_path_str = str(args.xml_path)
     workers_override = args.workers
-
-    xml_path = Path(xml_path_str)
-    if not xml_path.exists():
-        print(f"File not found: {xml_path}", file=sys.stderr)
-        sys.exit(1)
-
-    resolved_workers = (
-        1 if legacy_mode else resolve_worker_count(xml_path.stat().st_size, workers_override)
-    )
+    xml_bytes = archive.xml_size if archive is not None else xml_path.stat().st_size
+    resolved_workers = 1 if legacy_mode else resolve_worker_count(xml_bytes, workers_override)
     started_at = time.perf_counter()
 
     if dry_run_report:
@@ -147,7 +177,7 @@ def _main_impl() -> None:
             json.dumps(
                 {
                     "mode": "legacy-v1" if legacy_mode else "v2",
-                    "source_size_bytes": xml_path.stat().st_size,
+                    "source_size_bytes": xml_bytes,
                     "resolved_workers": resolved_workers,
                     "activation": "not_started",
                     "quality_checks": [
@@ -200,6 +230,7 @@ def _main_impl() -> None:
     db = connect(staging_path)
     parser_version = "legacy-v1" if legacy_mode else "v2"
     manifest_warnings: tuple[str, ...] = ()
+    archive_report: dict[str, object] = {}
     try:
         if legacy_mode:
             # Use the original lxml-based parser
@@ -274,6 +305,20 @@ def _main_impl() -> None:
                 print(f"  Parse phase: {stats['parse_time_seconds']:.2f}s")
                 print(f"  Load phase: {stats['load_time_seconds']:.2f}s")
                 print(f"  Total: {stats['total_time_seconds']:.2f}s")
+        # Every mode, before anything is published: an import with no supported
+        # rows must never replace the active dataset.
+        require_supported_rows(stats)
+        if archive is not None:
+            from app.ingest.archive_routes import store_archive_routes
+
+            # Even opt-out generations have an archive marker, so a ZIP reference
+            # can never cause a later lookup on the local filesystem.
+            saved = store_archive_routes(db, archive.read_gpx if args.include_routes else None)
+            archive_report = {"routes_included": bool(args.include_routes), "routes_saved": saved}
+            if args.include_routes:
+                print(f"  Workouts with saved GPS samples: {saved:,}")
+            else:
+                print("  GPS routes excluded. Use --include-routes to save local route samples.")
     except Exception:
         safe_record(
             None,
@@ -298,7 +343,8 @@ def _main_impl() -> None:
 
     # Migrate only the private copy; published generations remain immutable.
     migrate(staging_path)
-    profile = _read_data_profile(staging_path)
+    # The manifest records the v1 receipt; the report shows what every surface shows.
+    profile, analytic = _read_data_profile(staging_path)
     manifest = repository.build_file_manifest(
         xml_path,
         parser_version=parser_version,
@@ -336,11 +382,16 @@ def _main_impl() -> None:
             json.dumps(
                 {
                     "mode": parser_version,
-                    "source_size_bytes": xml_path.stat().st_size,
+                    "source_size_bytes": xml_bytes,
+                    **({"archive": archive_report} if archive is not None else {}),
                     "resolved_workers": resolved_workers,
                     "dataset_version_id": manifest.id,
-                    "coverage_start": manifest.coverage_start,
-                    "coverage_end": manifest.coverage_end,
+                    "coverage_start": analytic.first_date.isoformat()
+                    if analytic.first_date
+                    else None,
+                    "coverage_end": analytic.latest_date.isoformat()
+                    if analytic.latest_date
+                    else None,
                     "counts": manifest.counts,
                     "timing_seconds": timing,
                     "warnings": list(manifest.warnings),

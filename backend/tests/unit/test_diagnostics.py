@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
 from app.state.diagnostics import (
     FORBIDDEN_CONTENT_TOKENS,
     FORBIDDEN_META_KEYS,
-    DiagnosticsEvent,
     DiagnosticsRepository,
     safe_record,
     timed_record,
@@ -20,6 +20,14 @@ def _repo(tmp_path) -> DiagnosticsRepository:
     repo = DiagnosticsRepository(tmp_path / "diag.sqlite")
     repo.clear()
     return repo
+
+
+def _section(value: object, key: str) -> dict[str, object]:
+    """Narrow one nested section of ``aggregate()``, whose values are typed ``object``."""
+    assert isinstance(value, dict)
+    section: object = value[key]
+    assert isinstance(section, dict)
+    return section
 
 
 def test_default_records_reuse_one_repository_per_state_path(tmp_path, monkeypatch) -> None:
@@ -179,7 +187,7 @@ def test_aggregate_reports_latency_and_cache_rate(tmp_path) -> None:
     assert agg["total_events"] == 5
     assert agg["cache"] == {"hits": 1, "misses": 3, "hit_rate": 0.25}
     assert agg["cache_outcomes"] == {"cached": 1, "deterministic_local": 3}
-    chat_bucket = agg["by_category"]["chat"]
+    chat_bucket = _section(agg["by_category"], "chat")
     assert chat_bucket["count"] == 4
     assert chat_bucket["mean_duration_ms"] == pytest.approx(175.0)
     assert chat_bucket["p95_duration_ms"] == pytest.approx(200.0)
@@ -189,14 +197,14 @@ def test_aggregate_reports_latency_and_cache_rate(tmp_path) -> None:
 def test_aggregate_empty_has_no_missing_keys(tmp_path) -> None:
     agg = _repo(tmp_path).aggregate()
     assert agg["total_events"] == 0
-    assert agg["cache"]["hit_rate"] is None
+    assert _section(agg, "cache")["hit_rate"] is None
     assert agg["by_category"] == {}
 
 
 def test_aggregate_matches_manual_computation(tmp_path) -> None:
     """The SQL aggregation returns the same result as a manual fold over rows."""
     repo = _repo(tmp_path)
-    recorded: list[DiagnosticsEvent] = []
+    recorded: list[str] = []
     for i in range(6):
         recorded.append(
             repo.record(
@@ -214,12 +222,133 @@ def test_aggregate_matches_manual_computation(tmp_path) -> None:
 
     assert agg["total_events"] == len(recorded)
     # Durations across the 6 query events: [0, 10, 20, 0, 10, 20] -> mean 10, p95 20.
-    assert agg["by_category"]["query"]["count"] == 6
-    assert agg["by_category"]["query"]["mean_duration_ms"] == pytest.approx(10.0)
-    assert agg["by_category"]["query"]["p95_duration_ms"] == pytest.approx(20.0)
-    assert agg["by_category"]["chat"]["count"] == 1
-    assert agg["by_category"]["chat"]["mean_duration_ms"] is None
+    query = _section(agg["by_category"], "query")
+    chat = _section(agg["by_category"], "chat")
+    assert query["count"] == 6
+    assert query["mean_duration_ms"] == pytest.approx(10.0)
+    assert query["p95_duration_ms"] == pytest.approx(20.0)
+    assert chat["count"] == 1
+    assert chat["mean_duration_ms"] is None
+    assert chat["p95_duration_ms"] is None
     assert agg["status_counts"] == {"ok": 7}
+
+
+@pytest.mark.parametrize(
+    ("count", "expected_p95"),
+    [(0, None), (1, 1.0), (2, 2.0), (3, 3.0), (19, 19.0), (20, 19.0), (21, 20.0), (100, 95.0)],
+)
+def test_aggregate_p95_uses_nearest_rank_matrix(
+    tmp_path, count: int, expected_p95: float | None
+) -> None:
+    repo = _repo(tmp_path)
+    with repo.buffer() as buf:
+        if count == 0:
+            buf.record("chat", "chat_request", duration_ms=None)
+        for value in range(count, 0, -1):
+            buf.record("chat", "chat_request", duration_ms=float(value))
+
+    assert _section(repo.aggregate()["by_category"], "chat")["p95_duration_ms"] == expected_p95
+
+
+def test_aggregate_p95_handles_categories_ties_zero_missing_below_mean_and_overflow(
+    tmp_path,
+) -> None:
+    repo = _repo(tmp_path)
+    with repo.buffer() as buf:
+        for category, durations in {
+            "chat": [8.1, 2.7],
+            "query": [15.0, 0.0, 15.0, None, 5.0],
+            "app": [None, None],
+            "panel": [1000.0, *([0.0] * 19)],
+            "import": [1e308, 1e308],
+        }.items():
+            for duration in durations:
+                buf.record(category, "op", duration_ms=duration)
+
+    agg = repo.aggregate()
+    assert agg["by_category"] == {
+        "chat": {"count": 2, "mean_duration_ms": 5.4, "p95_duration_ms": 8.1},
+        "query": {"count": 5, "mean_duration_ms": 8.75, "p95_duration_ms": 15.0},
+        "app": {"count": 2, "mean_duration_ms": None, "p95_duration_ms": None},
+        "panel": {"count": 20, "mean_duration_ms": 50.0, "p95_duration_ms": 0.0},
+        "import": {"count": 2, "mean_duration_ms": 1e308, "p95_duration_ms": 1e308},
+    }
+    json.dumps(agg, allow_nan=False)
+
+
+def test_aggregate_p95_reflects_pruned_retention(tmp_path) -> None:
+    repo = DiagnosticsRepository(tmp_path / "diag.sqlite", max_events=2)
+    for duration in (100.0, 8.1, 2.7):
+        repo.record("chat", "chat_request", duration_ms=duration)
+
+    assert _section(repo.aggregate()["by_category"], "chat") == {
+        "count": 2,
+        "mean_duration_ms": 5.4,
+        "p95_duration_ms": 8.1,
+    }
+
+
+def test_invalid_durations_normalized_and_insert_many_preserves_valid_precision(tmp_path) -> None:
+    repo = _repo(tmp_path)
+    repo.record("chat", "chat_request", duration_ms=8.1)
+    for bad in (-1.0, float("nan"), float("inf"), float("-inf"), True, "secret-bad"):
+        repo.record("chat", "chat_request", duration_ms=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        repo.record("chat", "chat_request", duration_ms=-1.0, meta={"question": "private"})
+
+    with repo.buffer() as buf:
+        buf.record("chat", "chat_request", duration_ms=2.7)
+        for bad in (-5.0, float("inf"), False, "buf-bad"):
+            buf.record("chat", "chat_request", duration_ms=bad)  # type: ignore[arg-type]
+
+    repo.insert_many(
+        [
+            {
+                "id": event_id,
+                "category": category,
+                "name": "op",
+                "status": "ok",
+                "duration_ms": duration,
+                "counts_json": "{}",
+                "meta_json": "{}",
+                "created_at": "2026-08-05T00:00:00+00:00",
+            }
+            for event_id, category, duration in (
+                ("de_batch_precise", "query", 1.2346),
+                ("de_batch_inf", "chat", float("inf")),
+                ("de_batch_neg", "app", -3.5),
+            )
+        ]
+    )
+
+    bad_raw = [
+        ("de_raw_text", "corrupt-token"),
+        ("de_raw_blob", b"\xff\xfe"),
+        ("de_raw_neg", -9.5),
+        ("de_raw_inf", float("inf")),
+        ("de_raw_ninf", float("-inf")),
+    ]
+    with sqlite3.connect(repo.path) as conn:
+        conn.executemany(
+            "INSERT INTO diagnostics_events VALUES "
+            "(?, 'chat', 'op', 'ok', ?, '{}', '{}', '2026-08-05T00:00:02+00:00')",
+            bad_raw,
+        )
+
+    assert repo.aggregate()["by_category"] == {
+        "chat": {"count": 18, "mean_duration_ms": 5.4, "p95_duration_ms": 8.1},
+        "app": {"count": 1, "mean_duration_ms": None, "p95_duration_ms": None},
+        "query": {"count": 1, "mean_duration_ms": 1.235, "p95_duration_ms": 1.235},
+    }
+
+    recent = repo.recent(limit=50)
+    serialized = json.dumps([event.public_dict() for event in recent], allow_nan=False)
+    for leaked in ("corrupt-token", "secret-bad", "buf-bad"):
+        assert leaked not in serialized
+    by_id = {event.id: event for event in recent}
+    assert by_id["de_batch_precise"].duration_ms == 1.2346
+    for bad_id in ("de_batch_inf", "de_batch_neg", *(item[0] for item in bad_raw)):
+        assert by_id[bad_id].duration_ms is None
 
 
 # ---------------------------------------------------------------------------

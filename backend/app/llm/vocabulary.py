@@ -15,6 +15,41 @@ _ACTIVITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\b(?:gym|weight(?:s|lifting)?|strength)\b"),
     ),
 )
+# Complete activity names for callers whose own grammar isolates the term. "cycle" and
+# "weight" also name health measurements, so they need a following workout word.
+_TERM_ACTIVITIES: tuple[tuple[str, str], ...] = (
+    ("Running", r"runs?|running|jogs?|jogging"),
+    ("Cycling", r"bike rides?|bikes?|biking|cycling|rides?|riding|cycles? (?:workouts?|sessions?)"),
+    (
+        "TraditionalStrengthTraining",
+        r"gym|weights|weightlifting|weight (?:training|workouts?|sessions?)"
+        r"|(?:traditional )?strength(?: training)?",
+    ),
+)
+ACTIVITY_TERM_PATTERN = "(?:" + "|".join(pattern for _, pattern in _TERM_ACTIVITIES) + ")"
+_TERM_SUFFIX = r"(?: (?:workouts?|sessions?))?"
+# Common apps and devices that record Apple Health data. No tool filters, groups or compares
+# answers by recording source (and sleep answers exclude some sources), so callers use these
+# names only to recognize a source-scoped request. Keep the list to names with no everyday
+# English meaning; device models and variants are not listed.
+DATA_SOURCE_PATTERN = r"(?:apple watch(?:es)?|iphones?|strava|garmin)"
+
+
+def activity_type_for_term(term: str) -> str | None:
+    """Resolve one whole activity term, optionally followed by workouts or sessions.
+
+    Unlike ``activity_type_from_question``, this never inspects surrounding prose.
+    Callers must first isolate the term with their own grammar.
+    """
+    text = re.sub(r"\s+", " ", term.casefold()).strip()
+    return next(
+        (
+            name
+            for name, pattern in _TERM_ACTIVITIES
+            if re.fullmatch(f"(?:{pattern}){_TERM_SUFFIX}", text)
+        ),
+        None,
+    )
 
 
 def activity_type_from_question(question: str) -> str | None:

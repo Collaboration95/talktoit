@@ -7,7 +7,8 @@ import pytest
 from app.ingest.coordinator import resolve_worker_count
 
 
-def test_small_exports_use_one_worker_even_on_large_cpu() -> None:
+def test_small_exports_use_one_worker_even_on_large_cpu(monkeypatch) -> None:
+    monkeypatch.delenv("TTI_INGEST_WORKERS", raising=False)
     assert resolve_worker_count(1_000_000, cpu_count=16) == 1
 
 

@@ -1,0 +1,917 @@
+/* Scoped styling for Settings & data controls: calm iOS inset-grouped surfaces. */
+
+.tti-settings-view {
+  --tti-s-ink: #171917;
+  --tti-s-muted: #5c615d;
+  --tti-s-pine: #0f5c52;
+  --tti-s-pine-hover: #0c4a42;
+  --tti-s-pine-active: #083832;
+  --tti-s-pine-soft: #eef6f4;
+  --tti-s-pine-border: rgba(15, 92, 82, 0.22);
+  --tti-s-surface: #ffffff;
+  --tti-s-subtle: #f7f7f5;
+  --tti-s-track: #eff0ed;
+  --tti-s-border: rgba(23, 25, 23, 0.09);
+  --tti-s-border-strong: rgba(23, 25, 23, 0.16);
+  --tti-s-divider: rgba(23, 25, 23, 0.075);
+  --tti-s-amber-bg: #fdf7eb;
+  --tti-s-amber-border: #e5cca0;
+  --tti-s-amber-ink: #6a460b;
+  --tti-s-danger: #a62232;
+  --tti-s-danger-hover: #8d1b29;
+  --tti-s-danger-bg: #fef4f5;
+  --tti-s-danger-border: #ebd0d4;
+  --tti-s-shadow: 0 1px 2px rgba(23, 25, 23, 0.04);
+
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', system-ui, sans-serif;
+  color: var(--tti-s-ink);
+  color-scheme: light;
+  container: settings-view / inline-size;
+}
+
+/* Keep Retry refresh beneath the message on phones; go side by side only with generous room. */
+@container settings-view (min-width: 35rem) {
+  .tti-settings-view .tti-settings-refresh-alert {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .tti-settings-view .tti-settings-refresh-copy {
+    flex: 1 1 0%;
+    width: auto;
+  }
+}
+
+@container settings-view (max-width: 15.5rem) {
+  .tti-settings-view .tti-settings-refresh-alert {
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-view .tti-settings-refresh-action {
+    padding-inline: min(0.875rem, 10px);
+  }
+
+  .tti-settings-view .tti-settings-confirm-body {
+    padding-inline: min(1.25rem, 12px);
+  }
+
+  .tti-settings-view .tti-settings-confirm-action {
+    padding-inline: min(1rem, 10px);
+  }
+}
+
+.tti-settings-view :where(button, a, input, select, summary):focus-visible {
+  outline: 2px solid var(--tti-s-pine);
+  outline-offset: 2px;
+}
+
+.tti-settings-view :where(button, summary, select, input) {
+  scroll-margin-block: 0.75rem;
+}
+
+/* Localize keyboard focus moved onto main#content (e.g. from the welcome CTA)
+   to the Settings heading when mounted; browsers without :has() keep the default ring. */
+@supports selector(:has(*)) {
+  main#content:focus-visible:has(.tti-settings-view h2.tti-settings-title) {
+    outline: none;
+  }
+
+  main#content:focus-visible:has(.tti-settings-view h2.tti-settings-title) h2.tti-settings-title {
+    border-radius: 0.375rem;
+    outline: 2px solid var(--tti-s-pine);
+    outline-offset: 3px;
+  }
+}
+
+.tti-settings-title {
+  font-size: clamp(1.75rem, 1.65rem + 0.45vw, 1.875rem);
+  line-height: 1.18;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--tti-s-ink);
+}
+
+.tti-settings-card {
+  background-color: var(--tti-s-surface);
+  border: 1px solid var(--tti-s-border);
+  border-radius: 1rem;
+  box-shadow: var(--tti-s-shadow);
+}
+
+.tti-settings-card--quiet {
+  background-color: var(--tti-s-subtle);
+  border: 1px solid var(--tti-s-border);
+  border-radius: 1rem;
+}
+
+.tti-settings-card--danger {
+  background-color: var(--tti-s-surface);
+  border: 1px solid var(--tti-s-danger-border);
+  border-radius: 1rem;
+  box-shadow: var(--tti-s-shadow);
+}
+
+.tti-settings-view .tti-settings-mode-pill--local {
+  background-color: var(--tti-s-pine-soft);
+  border-color: var(--tti-s-pine-border);
+  color: var(--tti-s-pine);
+}
+
+.tti-settings-view .tti-settings-mode-pill--remote {
+  background-color: var(--tti-s-amber-bg);
+  border-color: var(--tti-s-amber-border);
+  color: var(--tti-s-amber-ink);
+}
+
+/* Unified 44px inset disclosure rows for ReadingEligibilityNote and Settings details blocks. */
+.tti-settings-disclosure-group {
+  border-top: 1px solid var(--tti-s-divider);
+  margin-inline: -1rem;
+  margin-bottom: -1rem;
+}
+
+@media (min-width: 640px) {
+  .tti-settings-disclosure-group {
+    margin-inline: -1.25rem;
+    margin-bottom: -1.25rem;
+  }
+}
+
+.tti-settings-disclosure-group > details + details {
+  border-top: 1px solid var(--tti-s-divider);
+}
+
+.tti-settings-disclosure-group > details > summary {
+  display: flex;
+  width: 100%;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--tti-s-ink);
+  border-radius: 0;
+}
+
+@media (min-width: 640px) {
+  .tti-settings-disclosure-group > details > summary {
+    padding-inline: 1.25rem;
+  }
+}
+
+.tti-settings-disclosure-group > details > summary:hover {
+  background-color: var(--tti-s-subtle);
+}
+
+.tti-settings-disclosure-group > details > summary:focus-visible {
+  box-shadow: none;
+}
+
+.tti-settings-disclosure-group > details:last-child > summary {
+  border-bottom-left-radius: calc(1rem - 1px);
+  border-bottom-right-radius: calc(1rem - 1px);
+}
+
+.tti-settings-disclosure-group > details[open]:last-child > summary {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.tti-settings-disclosure-group > details > div {
+  max-width: none;
+  padding: 0.75rem 1rem 0.875rem;
+  border-top: 1px solid var(--tti-s-divider);
+  background-color: var(--tti-s-subtle);
+  font-size: 0.875rem;
+  line-height: 1.48;
+  color: var(--tti-s-muted);
+}
+
+@media (min-width: 640px) {
+  .tti-settings-disclosure-group > details > div {
+    padding-inline: 1.25rem;
+  }
+}
+
+.tti-settings-disclosure-group > details:last-child > div {
+  border-bottom-left-radius: calc(1rem - 1px);
+  border-bottom-right-radius: calc(1rem - 1px);
+}
+
+/* Tactile native file input: full-width primary face when empty and enabled,
+   native filename inspection on wider screens once selected (or disabled),
+   and narrow-container face fallback below 16rem. */
+.tti-settings-import {
+  container: settings-import / inline-size;
+}
+
+.tti-settings-view .tti-import-picker-input {
+  border-color: var(--tti-s-border-strong);
+  background-color: var(--tti-s-subtle);
+  color: var(--tti-s-muted);
+  border-radius: 0.75rem;
+  padding: 0.3125rem 0.75rem 0.3125rem 0.3125rem;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tti-settings-view .tti-import-picker-input:hover:not(:disabled) {
+  border-color: var(--tti-s-pine-border);
+}
+
+.tti-settings-view .tti-import-picker-input:disabled {
+  border-color: var(--tti-s-border);
+  background-color: var(--tti-s-subtle);
+  color: var(--tti-s-muted);
+}
+
+.tti-settings-view .tti-import-picker-input--selected {
+  border-color: var(--tti-s-pine-border);
+  background-color: var(--tti-s-surface);
+  color: var(--tti-s-ink);
+}
+
+.tti-settings-view .tti-import-picker-input::file-selector-button {
+  min-height: 2.25rem;
+  margin-right: 0.75rem;
+  padding: 0.375rem 0.875rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--tti-s-pine-border);
+  background-color: var(--tti-s-surface);
+  color: var(--tti-s-pine);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(23, 25, 23, 0.06);
+  cursor: pointer;
+}
+
+.tti-settings-view .tti-import-picker-input:hover:not(:disabled)::file-selector-button {
+  background-color: var(--tti-s-pine-soft);
+}
+
+.tti-settings-view .tti-import-picker-input:active:not(:disabled)::file-selector-button {
+  background-color: #e2f0ed;
+}
+
+.tti-settings-view .tti-import-picker-input:disabled::file-selector-button {
+  border-color: var(--tti-s-border);
+  background-color: var(--tti-s-track);
+  color: var(--tti-s-muted);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.tti-settings-view .tti-import-picker-face {
+  min-height: 2.75rem;
+  border: 1px solid var(--tti-s-pine-border);
+  border-radius: 0.75rem;
+  background-color: var(--tti-s-pine-soft);
+  color: var(--tti-s-pine);
+  font-size: 0.9375rem;
+  line-height: 1.3;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Empty enabled picker at all widths: direct full-width native hit surface over solid pine face. */
+.tti-settings-view .tti-import-picker-input:not(:disabled):not(.tti-import-picker-input--selected) {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tti-settings-view
+  .tti-import-picker-input:not(:disabled):not(.tti-import-picker-input--selected)
+  + .tti-import-picker-face {
+  display: flex;
+  border-color: var(--tti-s-pine);
+  background-color: var(--tti-s-pine);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(23, 25, 23, 0.1);
+}
+
+.tti-settings-view
+  .tti-import-picker-input:not(:disabled):not(.tti-import-picker-input--selected):hover
+  + .tti-import-picker-face {
+  border-color: var(--tti-s-pine-hover);
+  background-color: var(--tti-s-pine-hover);
+}
+
+.tti-settings-view
+  .tti-import-picker-input:not(:disabled):not(.tti-import-picker-input--selected):active
+  + .tti-import-picker-face {
+  border-color: var(--tti-s-pine-active);
+  background-color: var(--tti-s-pine-active);
+  box-shadow: inset 0 1px 2px rgba(23, 25, 23, 0.24);
+}
+
+.tti-settings-view
+  .tti-import-picker-input:not(:disabled):not(.tti-import-picker-input--selected):focus-visible
+  + .tti-import-picker-face {
+  outline: 2px solid var(--tti-s-pine);
+  outline-offset: 2px;
+}
+
+/* Native file inputs clip their status icon/text when available width is tight relative to text size. */
+@container settings-import (max-width: 16rem) {
+  .tti-settings-view .tti-import-picker-face {
+    display: flex;
+    padding-inline: min(0.75rem, 12px);
+  }
+
+  .tti-settings-view .tti-import-picker-input {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    opacity: 0;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .tti-settings-view .tti-import-picker-input:disabled {
+    cursor: not-allowed;
+    opacity: 0;
+  }
+
+  .tti-settings-view
+    .tti-import-picker-input--selected:hover:not(:disabled)
+    + .tti-import-picker-face {
+    background-color: #e2f0ed;
+  }
+
+  .tti-settings-view
+    .tti-import-picker-input--selected:active:not(:disabled)
+    + .tti-import-picker-face {
+    background-color: #d4e8e3;
+  }
+
+  .tti-settings-view .tti-import-picker-input:focus-visible + .tti-import-picker-face {
+    outline: 2px solid var(--tti-s-pine);
+    outline-offset: 2px;
+  }
+
+  .tti-settings-view .tti-import-picker-input:disabled + .tti-import-picker-face {
+    border-color: var(--tti-s-border);
+    background-color: var(--tti-s-track);
+    color: var(--tti-s-muted);
+    box-shadow: none;
+  }
+
+  .tti-settings-view .tti-import-submit {
+    width: 100%;
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-view .tti-import-routes-box {
+    padding-inline: min(0.875rem, 12px);
+  }
+
+  .tti-settings-view .tti-import-routes-box > label {
+    gap: min(0.625rem, 10px);
+  }
+
+  .tti-settings-view .tti-import-routes-help {
+    padding-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tti-settings-view .tti-import-picker-face {
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      box-shadow 120ms ease;
+  }
+}
+
+@media (forced-colors: active) {
+  @supports selector(:has(*)) {
+    main#content:focus-visible:has(.tti-settings-view h2.tti-settings-title) h2.tti-settings-title {
+      outline-color: Highlight;
+    }
+  }
+
+  .tti-settings-view
+    .tti-import-picker
+    > .tti-import-picker-input:not(:disabled)
+    + .tti-import-picker-face {
+    border-color: ButtonBorder;
+    background-color: ButtonFace;
+    color: ButtonText;
+    box-shadow: none;
+  }
+
+  .tti-settings-view
+    .tti-import-picker
+    > .tti-import-picker-input:not(:disabled):hover
+    + .tti-import-picker-face {
+    border-color: Highlight;
+    background-color: ButtonFace;
+    color: ButtonText;
+  }
+
+  .tti-settings-view
+    .tti-import-picker
+    > .tti-import-picker-input:not(:disabled):active
+    + .tti-import-picker-face {
+    border-color: Highlight;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+
+  .tti-settings-view
+    .tti-import-picker
+    > .tti-import-picker-input:not(:disabled):focus-visible
+    + .tti-import-picker-face {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .tti-settings-view
+    .tti-import-picker
+    > .tti-import-picker-input:disabled
+    + .tti-import-picker-face {
+    border-color: GrayText;
+    background-color: Canvas;
+    color: GrayText;
+    box-shadow: none;
+  }
+}
+
+/* Health dataset and import cards cap nested horizontal padding at compact phone width
+   so 200% notices, summaries, and disclosures keep whole words without clipping. */
+.tti-settings-health {
+  container: settings-health / inline-size;
+}
+
+.tti-settings-view .tti-settings-quality-summary {
+  gap: 0.5rem;
+}
+
+@container settings-health (max-width: 15.5rem) {
+  .tti-settings-health > .tti-settings-card,
+  .tti-settings-health > .tti-settings-card--quiet {
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-health .tti-settings-disclosure-group {
+    margin-inline: max(-1rem, -12px);
+  }
+
+  .tti-settings-health .tti-settings-disclosure-group > details > summary {
+    gap: min(0.75rem, 12px);
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-health .tti-settings-disclosure-group > details > div {
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-health .tti-settings-disclosure-group > details > .tti-settings-quality-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    align-content: center;
+    column-gap: min(0.5rem, 8px);
+    row-gap: min(0.375rem, 6px);
+  }
+
+  .tti-settings-health .tti-settings-quality-lead {
+    grid-column: 1;
+    grid-row: 1;
+    margin-right: 0;
+    min-width: 0;
+  }
+
+  .tti-settings-health .tti-settings-quality-chevron {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 1.35em;
+  }
+
+  .tti-settings-health .tti-settings-quality-badge {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: start;
+    flex-shrink: 1;
+    max-width: 100%;
+    padding-inline: min(0.5rem, 10px);
+  }
+
+  .tti-settings-health .tti-import-notice {
+    padding-inline: min(0.875rem, 12px);
+  }
+
+  .tti-settings-health .tti-import-notice-action {
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-health .tti-settings-metadata-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tti-settings-health .tti-settings-metric-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.125rem;
+    padding-inline: min(0.75rem, 12px);
+  }
+
+  .tti-settings-health .tti-settings-metric-state {
+    flex-shrink: 1;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .tti-settings-health .tti-settings-warnings-box {
+    padding-inline: min(0.75rem, 12px);
+  }
+
+  .tti-settings-health .tti-settings-warnings-list {
+    padding-left: min(1.25rem, 20px);
+  }
+}
+
+/* Provider segmented control stacks cleanly at 320px / 200% text scale. */
+.tti-settings-provider {
+  container: settings-provider / inline-size;
+}
+
+.tti-settings-segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--tti-s-divider);
+  background-color: var(--tti-s-track);
+}
+
+@container settings-provider (max-width: 15.5rem) {
+  /* Cap nested horizontal padding at compact phone width so 200% headings keep whole words. */
+  .tti-settings-provider > .tti-settings-card {
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-segmented {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tti-settings-provider .tti-settings-segment {
+    padding-inline: min(0.75rem, 12px);
+  }
+
+  .tti-settings-view .tti-settings-status-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    align-content: center;
+    column-gap: 0.375rem;
+    row-gap: 0.25rem;
+  }
+
+  .tti-settings-view .tti-settings-status-summary,
+  .tti-settings-view .tti-settings-status-summary + div,
+  .tti-settings-view
+    .tti-settings-status-summary
+    + div
+    :where(input:not([type='checkbox']):not([type='radio']), button) {
+    padding-inline: min(0.875rem, 12px);
+  }
+
+  .tti-settings-view .tti-settings-status-summary-lead {
+    grid-column: 1;
+    grid-row: 1;
+    margin-right: 0;
+    flex-shrink: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .tti-settings-view .tti-settings-status-summary-chevron {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 1.25rem;
+  }
+
+  .tti-settings-view .tti-settings-status-summary-value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+}
+
+.tti-settings-segment {
+  min-height: 2.75rem;
+  min-width: 0;
+  border-radius: 0.5625rem;
+  border: 1px solid transparent;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--tti-s-muted);
+  overflow-wrap: anywhere;
+}
+
+.tti-settings-segment:hover:not(:disabled):not([aria-pressed='true']) {
+  color: var(--tti-s-ink);
+}
+
+.tti-settings-segment--active-local {
+  background-color: var(--tti-s-surface);
+  border-color: var(--tti-s-pine-border);
+  color: var(--tti-s-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(23, 25, 23, 0.08);
+}
+
+.tti-settings-segment--active-inactive {
+  background-color: var(--tti-s-surface);
+  border-color: var(--tti-s-border-strong);
+  color: var(--tti-s-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(23, 25, 23, 0.07);
+}
+
+.tti-settings-segment--active-remote {
+  background-color: var(--tti-s-amber-bg);
+  border-color: var(--tti-s-amber-border);
+  color: var(--tti-s-amber-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(106, 70, 11, 0.08);
+}
+
+/* Native select with consistent right padding for custom chevron while keeping native semantics. */
+.tti-settings-view .tti-settings-select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: none;
+}
+
+.tti-settings-view .tti-settings-select-value {
+  display: none;
+}
+
+/* Wrap long hosted mode labels when the provider column is too narrow for single-line native text. */
+@container settings-provider (max-width: 23rem) {
+  .tti-settings-view .tti-settings-select-field > .tti-settings-select {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .tti-settings-view .tti-settings-select-field > .tti-settings-select:disabled {
+    cursor: not-allowed;
+    opacity: 0;
+  }
+
+  .tti-settings-view .tti-settings-select-field > .tti-settings-select-face {
+    position: static;
+    inset: auto;
+    display: flex;
+    min-height: 2.75rem;
+    min-width: 0;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+    border-radius: 0.75rem;
+    background-color: var(--tti-s-surface);
+    padding: 0.5rem 0.875rem;
+    font-size: 0.9375rem;
+    line-height: 1.35;
+    color: var(--tti-s-ink);
+    text-align: left;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .tti-settings-view .tti-settings-select-field .tti-settings-select-value {
+    display: block;
+    min-width: 0;
+    flex: 1 1 auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .tti-settings-view .tti-settings-select:focus-visible + .tti-settings-select-face {
+    outline: 2px solid var(--tti-s-pine);
+    outline-offset: 2px;
+  }
+}
+
+@container settings-provider (max-width: 15.5rem) {
+  .tti-settings-view .tti-settings-select-field > .tti-settings-select-face {
+    padding-inline: min(0.875rem, 12px);
+    gap: min(0.5rem, 8px);
+  }
+}
+
+@media (forced-colors: active) {
+  .tti-settings-view .tti-settings-select:not(:disabled) + .tti-settings-select-face {
+    color: FieldText;
+  }
+
+  .tti-settings-view .tti-settings-select:disabled + .tti-settings-select-face {
+    opacity: 1;
+    color: GrayText;
+  }
+
+  .tti-settings-view .tti-settings-select-face svg {
+    color: inherit;
+  }
+
+  @container settings-provider (max-width: 23rem) {
+    .tti-settings-view .tti-settings-select:not(:disabled) + .tti-settings-select-face {
+      border-color: ButtonBorder;
+      background-color: Field;
+      color: FieldText;
+    }
+
+    .tti-settings-view .tti-settings-select:not(:disabled):hover + .tti-settings-select-face {
+      border-color: Highlight;
+    }
+
+    .tti-settings-view .tti-settings-select:focus-visible + .tti-settings-select-face {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    .tti-settings-view .tti-settings-select:disabled + .tti-settings-select-face {
+      border-color: GrayText;
+      background-color: Canvas;
+      color: GrayText;
+    }
+  }
+}
+
+/* Storage counts step down before narrow rem columns clip labels inside the storage card. */
+.tti-settings-storage-card {
+  container: settings-storage / inline-size;
+}
+
+@media (min-width: 1024px) {
+  @container settings-storage (max-width: 40rem) {
+    .tti-settings-view .tti-settings-storage-list {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+}
+
+@media (min-width: 640px) {
+  @container settings-storage (max-width: 21rem) {
+    .tti-settings-view .tti-settings-storage-list {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}
+
+@container settings-storage (max-width: 15.5rem) {
+  .tti-settings-storage-card > p,
+  .tti-settings-storage-card .tti-settings-storage-list {
+    padding-inline: min(1rem, 12px);
+  }
+}
+
+@container settings-storage (max-width: 14rem) {
+  .tti-settings-view .tti-settings-storage-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Deletion disclosure stacks to two rows when narrow rem containers cannot fit inline status. */
+.tti-settings-danger-card {
+  container: settings-danger / inline-size;
+}
+
+@container settings-danger (max-width: 17rem) {
+  .tti-settings-view .tti-settings-status-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    column-gap: 0.375rem;
+    row-gap: 0.375rem;
+  }
+
+  .tti-settings-view .tti-settings-status-summary-lead {
+    grid-column: 1;
+    grid-row: 1;
+    margin-right: 0;
+    padding-right: 0;
+  }
+
+  .tti-settings-view .tti-settings-status-summary-chevron {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 1.375rem;
+  }
+
+  .tti-settings-view .tti-settings-status-summary-value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-shrink: 1;
+    min-width: 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container settings-danger (max-width: 15.5rem) {
+  .tti-settings-danger-card .tti-settings-status-summary {
+    column-gap: min(0.375rem, 8px);
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-danger-card .tti-settings-danger-body {
+    padding-inline: min(1rem, 12px);
+  }
+
+  .tti-settings-danger-card .tti-settings-danger-notice,
+  .tti-settings-danger-card .tti-settings-danger-item,
+  .tti-settings-danger-card .tti-settings-danger-action {
+    padding-inline: min(0.875rem, 10px);
+  }
+
+  .tti-settings-danger-card .tti-settings-danger-health {
+    padding-inline: min(1rem, 10px);
+  }
+}
+
+@media (min-width: 640px) {
+  @container settings-danger (min-width: 35rem) {
+    .tti-settings-danger-card .tti-settings-danger-row {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+    }
+  }
+}
+
+/* Keep natively disabled danger actions flat and visibly paused with legible neutral contrast. */
+.tti-settings-view .tti-settings-danger-action:disabled {
+  border-color: transparent;
+  background-color: var(--tti-s-track);
+  color: var(--tti-s-muted);
+  box-shadow: none;
+  opacity: 1;
+}
+
+/* Quiet the health container slightly while paused without softening red hierarchy. */
+@supports selector(:has(*)) {
+  .tti-settings-view .tti-settings-danger-health:has(.tti-settings-danger-action:disabled) {
+    border-color: #e6d6d8;
+    background-color: #fbf7f7;
+  }
+}
+
+@media (forced-colors: active) {
+  .tti-settings-view .tti-settings-danger-action:disabled {
+    border-color: GrayText;
+    background-color: Canvas;
+    color: GrayText;
+  }
+}

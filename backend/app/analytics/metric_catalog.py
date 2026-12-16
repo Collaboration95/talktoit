@@ -41,7 +41,10 @@ METRIC_CATALOG: dict[str, MetricDefinition] = {
         "Active Energy",
         "kJ",
         "sum",
-        "Apple Health source values are summed per bucket.",
+        "HealthKit HKUnit symbols (exact Cal large calorie, kcal, cal small calorie, kJ, "
+        "exact J) are normalized locally to kJ before summing per bucket. App compatibility "
+        "spellings (kilocalorie/kilocalories, kilojoule/kilojoules, and legacy CAL as "
+        "small calorie) remain supported. Missing or unrecognized units are excluded.",
         "compact_fact",
         "not_medical",
     ),

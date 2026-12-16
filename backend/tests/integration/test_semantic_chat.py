@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from httpx import ASGITransport, AsyncClient
 
-from app.llm.cache_keys import snapshot_plan
+from app.llm.cache_keys import generation_identity, snapshot_plan
 from app.main import create_app
 from app.state.app_state import AppStateRepository
 
@@ -14,7 +14,7 @@ PRIOR_RESPONSE = (
     '"avg_heart_rate":null,"max_heart_rate":null,"distance_meters":null,'
     '"distance_unit":"m","energy_burned_kj":null,"elevation_ascent_meters":null},'
     '"narrative":"Here is your most recent workout.",'
-    '"metadata":{"provenance":"deterministic_local","api_version":"v1"}}'
+    '"metadata":{"provenance":"deterministic_local","api_version":"v1","turn_id":"tr_previous"}}'
 )
 
 LAST_RUN_PLAN = {
@@ -41,7 +41,9 @@ def _seed(monkeypatch, tmp_path) -> AppStateRepository:
         PRIOR_RESPONSE,
         "default",
         "deterministic_local",
-        canonical_plan=snapshot_plan(LAST_RUN_PLAN),
+        canonical_plan=snapshot_plan(
+            LAST_RUN_PLAN, generation_id=generation_identity(repo.get_provider_config())
+        ),
     )
     return repo
 
@@ -59,7 +61,9 @@ async def test_differently_written_identical_intent_auto_serves(monkeypatch, tmp
         assert response.status_code == 200
         body = response.json()
         assert body["metadata"]["provenance"] == "semantic_cached"
-        assert body["narrative"] == "Here is your most recent workout."
+        assert body["metadata"]["turn_id"] is None
+        # The saved turn answered another question: reuse its data, worded for this plan.
+        assert body["narrative"] == "Running on 5 Aug 2026 lasted 30 min."
 
 
 @pytest.mark.asyncio

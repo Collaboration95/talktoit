@@ -51,7 +51,9 @@ def isolated_environment(directory: Path) -> dict[str, str]:
     env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "LANG") if key in os.environ}
     env.update(
         {
+            "HOME": str(directory),
             "TMPDIR": str(directory),
+            "PYTHONNOUSERSITE": "1",
             "PYTHONUTF8": "1",
             "TTI_BENCH_SYNTHETIC": "1",
             "TTI_DB_PATH": str(directory / "health.duckdb"),

@@ -1,5 +1,7 @@
 # LLM CLI and Tool-Call Resilience Plan
 
+> Historical proposal. See the [local chat guide](LOCAL_CHAT_LOOP.md) for current commands, supported behavior and regression tests.
+
 ## Background
 
 The current chat path can fall back to "No answer available" even when the

@@ -1,11 +1,7 @@
 import type { Config } from 'tailwindcss'
 
 export default {
-  content: [
-    './index.html',
-    './src/**/*.{ts,tsx}',
-    './node_modules/@tremor/react/**/*.{js,ts,jsx,tsx}',
-  ],
+  content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {},
   },

@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import html
 import logging
+import math
 import mmap
 import re
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -34,68 +36,36 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # ============================================================================
-# Timestamp parsing (reused from parser.py)
+# Timestamp parsing
 # ============================================================================
 
 
 def _parse_timestamp(raw: str | None) -> str | None:
-    """Parse an Apple Health timestamp string into an ISO-8601 UTC string.
-
-    Args:
-        raw: The raw timestamp string (e.g. ``"2026-06-05 07:00:00 +0800"``).
-
-    Returns:
-        ISO-8601 string in UTC (``"2026-06-05T01:00:00+00:00"``), or None if
-        ``raw`` is None or empty.
-    """
-    if not raw:
+    """Return a UTC ISO-8601 string when the source supplies a time zone."""
+    dt_utc_naive = _parse_timestamp_to_datetime(raw)
+    if dt_utc_naive is None:
         return None
-    # Apple Health format: "2026-06-05 07:00:00 +0800"
-    # Split into datetime and offset parts for ciso8601 compatibility.
-    parts = raw.strip().rsplit(" ", 1)
-    if len(parts) != 2:
-        return None
-    dt_str, offset_str = parts
-    # Convert "2026-06-05 07:00:00" → "2026-06-05T07:00:00"
-    dt_str = dt_str.replace(" ", "T", 1)
-    # Convert "+0800" → "+08:00"
-    if len(offset_str) == 5:
-        offset_str = f"{offset_str[:3]}:{offset_str[3:]}"
-    iso_str = f"{dt_str}{offset_str}"
-    dt = ciso8601.parse_datetime(iso_str)
-    dt_utc = dt.astimezone(UTC)
-    return dt_utc.isoformat()
+    return dt_utc_naive.replace(tzinfo=UTC).isoformat()
 
 
 def _parse_timestamp_to_datetime(raw: str | None) -> datetime | None:
-    """Parse an Apple Health timestamp string into a datetime object.
-
-    This is used for PyArrow timestamp columns which require datetime objects.
-
-    Args:
-        raw: The raw timestamp string (e.g. ``"2026-06-05 07:00:00 +0800"``).
-
-    Returns:
-        datetime object in UTC, or None if ``raw`` is None or empty.
-    """
+    """Parse a zoned Apple Health or ISO-8601 timestamp as naive UTC for Arrow."""
     if not raw:
         return None
-    # Apple Health format: "2026-06-05 07:00:00 +0800"
-    # Split into datetime and offset parts for ciso8601 compatibility.
-    parts = raw.strip().rsplit(" ", 1)
-    if len(parts) != 2:
+    text = raw.strip()
+    if not text:
         return None
-    dt_str, offset_str = parts
-    # Convert "2026-06-05 07:00:00" → "2026-06-05T07:00:00"
-    dt_str = dt_str.replace(" ", "T", 1)
-    # Convert "+0800" → "+08:00"
-    if len(offset_str) == 5:
-        offset_str = f"{offset_str[:3]}:{offset_str[3:]}"
-    iso_str = f"{dt_str}{offset_str}"
-    dt = ciso8601.parse_datetime(iso_str)
-    dt_utc = dt.astimezone(UTC)
-    # Return naive datetime for DuckDB TIMESTAMP (which is timezone-naive)
-    return dt_utc.replace(tzinfo=None)
+    # ciso8601 accepts both timestamp forms once Apple's space before the
+    # zone is gone. Limit the search to the longest suffix (" +HH:MM") so
+    # a space inside a malformed calendar date can't be silently removed.
+    space_idx = text.rfind(" ", -7)
+    if space_idx != -1 and text[space_idx + 1] in "+-Zz":
+        text = f"{text[:space_idx]}{text[space_idx + 1 :]}"
+    dt = ciso8601.parse_datetime(text)
+    if dt.tzinfo is None:
+        return None
+    # Return naive datetime for DuckDB TIMESTAMP (which is timezone-naive).
+    return dt.astimezone(UTC).replace(tzinfo=None)
 
 
 def _parse_float(raw: str | None) -> float | None:
@@ -195,22 +165,55 @@ def _extract_device(raw: str | None) -> str | None:
 # - tag: tag name (Record|Workout|ActivitySummary)
 # - body: attributes (everything between tag name and closing)
 # - tail: children content (only for parent-with-children form, None for self-closing)
+#
+# Consume runs between quotes and delimiters without backtracking. Quoted
+# values can contain > or />. Outside quotes, /(?!>) leaves the closing />
+# intact for the self-closing branch.
+#
+# A Correlation (blood pressure, food) is consumed whole and skipped, like a
+# comment. Only HealthData children are health rows: the coordinator's
+# coverage count excludes its member Records, which the export also lists at
+# top level. Correlations do not nest, so the first closing tag ends one.
+#
+# Element content is consumed in runs up to the next '<'. A comment, CDATA
+# section or processing instruction in it is consumed whole, so a closing tag
+# written inside one cannot end its row or Correlation early.
 _TOP_RE = re.compile(
     rb"""
     <!--.*?-->
     |<!\[CDATA\[.*?\]\]>
     |<\?.*?\?>
-    |
-    <(?P<tag>Record|Workout|ActivitySummary)\b\s+
-      (?P<body>(?:[^>"']|"[^"]*"|'[^']*')*?)
+    |<Correlation(?=[\s/>])(?:[^>/"']++|"[^"]*"|'[^']*'|/(?!>))*+
       (?:
           />
           |
-          >(?P<tail>.*?)</(?P=tag)\s*>
+          >(?:[^<]++|<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?!/Correlation\s*>))*+
+          </Correlation\s*>
+      )
+    |
+    <(?P<tag>Record|Workout|ActivitySummary)\b\s+
+      (?P<body>(?:[^>/"']++|"[^"]*"|'[^']*'|/(?!>))*+)
+      (?:
+          />
+          |
+          >(?P<tail>(?:[^<]++|<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?!/(?P=tag)\s*>))*+)
+          </(?P=tag)\s*>
       )
     """,
     re.DOTALL | re.VERBOSE,
 )
+
+# Comments, CDATA sections and processing instructions inside a row hold no
+# child elements, though their text may look like one.
+_NON_ELEMENT_MARKUP_RE = re.compile(rb"<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>", re.DOTALL)
+
+
+def _element_content(tail: bytes) -> bytes:
+    """Return a row's content without markup that cannot contain child elements."""
+    if b"<!" in tail or b"<?" in tail:
+        return _NON_ELEMENT_MARKUP_RE.sub(b"", tail)
+    return tail
+
 
 # ============================================================================
 # Attribute extraction regex (per-element kind)
@@ -219,12 +222,13 @@ _TOP_RE = re.compile(
 # Top-level attributes are intentionally parsed independently of their input
 # order. Apple exports normally use a stable order, but a V2 byte scan must not
 # silently drop valid observations when a producer reorders attributes.
-_ATTRIBUTE_RE = re.compile(rb'(?P<name>[A-Za-z][A-Za-z0-9:_-]*)\s*=\s*"(?P<value>[^"]*)"')
-
-# Record device attribute (separate because it's optional and may contain escaped chars)
-_RECORD_DEVICE_RE = re.compile(rb'device="(?P<device>[^"]*)"')
-
-_WORKOUT_DEVICE_RE = re.compile(rb'device="(?P<device>[^"]*)"')
+#
+# Every XML name (any non-ASCII byte is a UTF-8 name character) and both quote
+# styles match, so each value in a well-formed tag is consumed whole: text in a
+# value, such as unit="kg" in a single-quoted note, is never read as an attribute.
+_ATTRIBUTE_RE = re.compile(
+    rb"""([A-Za-z_:\x80-\xff][A-Za-z0-9._:\x80-\xff-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"""
+)
 
 # ============================================================================
 # Child element extraction regex
@@ -232,7 +236,7 @@ _WORKOUT_DEVICE_RE = re.compile(rb'device="(?P<device>[^"]*)"')
 
 # A start-tag body: a run of quoted values or non-delimiter characters. Quoted
 # values are consumed whole so a '>' inside a value cannot end the tag early.
-_TAG_BODY = rb'(?:"[^"]*"|[^>"])*'
+_TAG_BODY = rb"""(?:"[^"]*"|'[^']*'|[^>"'])*"""
 
 # Child elements are matched by their start tag only; attributes are then read
 # by name, so a producer may declare them in any order. Matching the tag body
@@ -253,6 +257,24 @@ _WORKOUT_ROUTE_RE = re.compile(
     re.DOTALL,
 )
 
+# A whole WorkoutRoute element, self-closing or not. The export DTD declares
+# WorkoutRoute (MetadataEntry*, FileReference?): a MetadataEntry inside a route
+# describes that route, not its workout, and no column stores route metadata.
+# Routes do not nest, so the first closing tag ends one. Row content arrives
+# without comments, CDATA or PIs; outside quotes, /(?!>) leaves a closing />.
+_WORKOUT_ROUTE_ELEMENT_RE = re.compile(
+    rb"""<WorkoutRoute(?=[\s/>])(?:[^>/"']++|"[^"]*"|'[^']*'|/(?!>))*+"""
+    rb"""(?:/>|>.*?</WorkoutRoute\s*>)""",
+    re.DOTALL,
+)
+
+
+def _workout_direct_content(content: bytes) -> bytes:
+    """Return a Workout's content without its WorkoutRoute elements."""
+    if b"<WorkoutRoute" in content:
+        return _WORKOUT_ROUTE_ELEMENT_RE.sub(b"", content)
+    return content
+
 
 # ============================================================================
 # XML entity decoding
@@ -270,7 +292,9 @@ def _decode_xml_entities(text: str) -> str:
 
 def _decode_bytes_to_str(b: bytes) -> str:
     """Decode bytes to string and unescape XML entities."""
-    return _decode_xml_entities(b.decode("utf-8"))
+    text = b.decode("utf-8")
+    # Every entity starts with "&"; without one, unescaping returns text unchanged.
+    return _decode_xml_entities(text) if "&" in text else text
 
 
 class _AttributeMatch(dict[str, bytes]):
@@ -283,12 +307,123 @@ class _AttributeMatch(dict[str, bytes]):
 
 def _parse_attributes(raw: bytes) -> _AttributeMatch:
     """Extract quoted XML attributes without imposing an export-specific order."""
+    # The quote style that did not match yields b"", so ``or`` picks the value.
     return _AttributeMatch(
         {
-            match.group("name").decode("ascii"): match.group("value")
-            for match in _ATTRIBUTE_RE.finditer(raw)
+            name.decode("utf-8"): double or single
+            for name, double, single in _ATTRIBUTE_RE.findall(raw)
         }
     )
+
+
+# ActivitySummary attributes follow the export DTD (mirrored in the sample test
+# fixture): the date, each ring reading and the energy goal and unit are #REQUIRED,
+# while the three ring goals below are #IMPLIED. A row missing (or leaving empty)
+# any required value is skipped, so the canonical count check rejects the import
+# instead of storing an invented value.
+_SUMMARY_REQUIRED_ATTRIBUTES = (
+    "dateComponents",
+    "activeEnergyBurned",
+    "activeEnergyBurnedGoal",
+    "activeEnergyBurnedUnit",
+    "appleMoveTime",
+    "appleExerciseTime",
+    "appleStandHours",
+)
+_SUMMARY_IMPLIED_GOALS = ("appleMoveTimeGoal", "appleExerciseTimeGoal", "appleStandHoursGoal")
+_SUMMARY_IMPLIED_GOAL_SET = frozenset(_SUMMARY_IMPLIED_GOALS)
+
+# Every attribute name in a start tag, whichever quote style its value uses.
+# Each match consumes its quoted value, so text inside a value is never a name.
+_ANY_QUOTED_ATTRIBUTE_NAME_RE = re.compile(rb"""([A-Za-z_][\w.:-]*)\s*=\s*(?:"[^"]*"|'[^']*')""")
+
+
+def _summary_goal_unreadable(attrs: _AttributeMatch, raw: bytes) -> bool:
+    """Whether an #IMPLIED goal is in the tag but not in a form this scan reads.
+
+    A goal counts as omitted only when no attribute of that name is in the tag.
+    If one is present but was not parsed (a prefixed name), the row
+    stays skipped so the count check fails, rather than storing a real goal as
+    NULL. Other attributes whose name or value merely contains a goal name do
+    not count.
+    """
+    if attrs.keys() >= _SUMMARY_IMPLIED_GOAL_SET:
+        return False
+    missing = [name for name in _SUMMARY_IMPLIED_GOALS if name not in attrs]
+    names = {
+        match.group(1).decode("ascii").rpartition(":")[2]
+        for match in _ANY_QUOTED_ATTRIBUTE_NAME_RE.finditer(raw)
+    }
+    return any(name in names for name in missing)
+
+
+# Stand hours are stored in INTEGER (Arrow int32) columns.
+_SUMMARY_INT_MAX = 2**31 - 1
+
+
+def _summary_number(raw: str | None) -> tuple[float, Decimal] | None:
+    """Return a finite, non-negative ActivitySummary value as (double, exact value).
+
+    ``float`` still decides which spellings are read. ``Decimal`` keeps the
+    written value exactly, so callers can reject what a column cannot hold
+    instead of rounding it into a different reading.
+    """
+    if raw is None:
+        return None
+    try:
+        number = float(raw)
+        exact = Decimal(raw)
+    except (ValueError, ArithmeticError):
+        return None
+    if not exact.is_finite() or exact < 0:
+        return None
+    return number, exact
+
+
+def parse_summary_quantity(raw: str | None) -> float | None:
+    """Return an ActivitySummary DOUBLE reading or goal, or None if unavailable.
+
+    Shared by the V2 scan and the legacy parser. Omitted, empty, non-numeric,
+    non-finite and negative values are unavailable, as is a value a DOUBLE
+    cannot hold: overflow to infinity, or a non-zero value that rounds to 0.
+    None of them becomes a measured 0. ``-0`` is a true zero.
+    """
+    parsed = _summary_number(raw)
+    if parsed is None:
+        return None
+    number, exact = parsed
+    if math.isinf(number) or (number == 0.0) != exact.is_zero():
+        return None
+    return number + 0.0
+
+
+def parse_summary_count(raw: str | None) -> int | None:
+    """Return an ActivitySummary stand-hour reading or goal, or None if unavailable.
+
+    Whole numbers such as ``"12"``, ``"12.0"`` and ``"1.2e1"`` are read exactly.
+    A fraction is never rounded, and a value beyond the INTEGER column is
+    unavailable rather than failing the whole import.
+    """
+    parsed = _summary_number(raw)
+    if parsed is None:
+        return None
+    exact = parsed[1]
+    if exact > _SUMMARY_INT_MAX or exact != exact.to_integral_value():
+        return None
+    return int(exact)
+
+
+# V2 ring readings and goals by column; the legacy parser calls the same readers.
+_SUMMARY_VALUE_COLUMNS = (
+    ("active_energy_burned", "activeEnergyBurned", parse_summary_quantity),
+    ("active_energy_burned_goal", "activeEnergyBurnedGoal", parse_summary_quantity),
+    ("apple_move_time", "appleMoveTime", parse_summary_quantity),
+    ("apple_move_time_goal", "appleMoveTimeGoal", parse_summary_quantity),
+    ("apple_exercise_time", "appleExerciseTime", parse_summary_quantity),
+    ("apple_exercise_time_goal", "appleExerciseTimeGoal", parse_summary_quantity),
+    ("apple_stand_hours", "appleStandHours", parse_summary_count),
+    ("apple_stand_hours_goal", "appleStandHoursGoal", parse_summary_count),
+)
 
 
 # ============================================================================
@@ -646,7 +781,7 @@ def parse_byte_range(
                 # Extract tag name and attributes
                 tag = match.group("tag").decode("utf-8")
                 attrs_bytes = match.group("body")
-                children_bytes = match.group("tail") or b""
+                children_bytes = _element_content(match.group("tail") or b"")
 
                 if tag == "Record":
                     record_id += 1
@@ -660,14 +795,8 @@ def parse_byte_range(
                     ):
                         continue
 
-                    # Extract device separately
-                    device_match = _RECORD_DEVICE_RE.search(attrs_bytes)
-                    device_raw = (
-                        _decode_bytes_to_str(device_match.group("device")) if device_match else None
-                    )
-
                     # Build record dict
-                    record = {
+                    record: dict[str, Any] = {
                         "worker_idx": worker_idx,
                         "local_id": record_id,
                         "type": _decode_bytes_to_str(attr_match.group("type")),
@@ -677,7 +806,8 @@ def parse_byte_range(
                             if attr_match.group("sourceVersion")
                             else None
                         ),
-                        "device": _extract_device(device_raw),
+                        # An omitted or empty device yields "", stored as NULL.
+                        "device": _extract_device(_decode_bytes_to_str(attr_match.group("device"))),
                         "unit": (
                             _decode_bytes_to_str(attr_match.group("unit"))
                             if attr_match.group("unit")
@@ -694,55 +824,52 @@ def parse_byte_range(
                         "end_date": _parse_timestamp_to_datetime(
                             _decode_bytes_to_str(attr_match.group("endDate"))
                         ),
-                        "value": (
-                            _parse_float(_decode_bytes_to_str(attr_match.group("value")))
-                            if attr_match.group("value")
-                            else None
-                        ),
-                        "text_value": (
-                            _decode_bytes_to_str(attr_match.group("value"))
-                            if attr_match.group("value")
-                            and _parse_float(_decode_bytes_to_str(attr_match.group("value")))
-                            is None
-                            else None
-                        ),
                     }
+                    # Decode and parse a non-empty value once. A number is value;
+                    # any other text, even whitespace only, is kept as text_value.
+                    raw_value = attr_match.group("value")
+                    value_text = _decode_bytes_to_str(raw_value) if raw_value else None
+                    value = _parse_float(value_text)
+                    record["value"] = value
+                    record["text_value"] = value_text if value is None else None
                     records_batch.append(record)
 
-                    # Extract MetadataEntry children in any attribute order.
-                    for meta_match in _METADATA_RE.finditer(children_bytes):
-                        meta_attrs = _parse_attributes(meta_match.group("body"))
-                        if "key" not in meta_attrs or "value" not in meta_attrs:
-                            continue
-                        record_metadata_count += 1
-                        record_metadata_batch.append(
-                            {
-                                "worker_idx": worker_idx,
-                                "parent_local_id": record_id,
-                                "key": _decode_bytes_to_str(meta_attrs.group("key")),
-                                "value": _decode_bytes_to_str(meta_attrs.group("value")),
-                            }
-                        )
-
-                    # Extract HRV beats. Apple uses a clock-format time value;
-                    # numeric offsets remain supported for older exports.
-                    for hrv_match in _HRV_BEAT_RE.finditer(children_bytes):
-                        hrv_attrs = _parse_attributes(hrv_match.group("body"))
-                        bpm = _parse_int(_decode_bytes_to_str(hrv_attrs.group("bpm")))
-                        time_str = _decode_bytes_to_str(hrv_attrs.group("time"))
-                        time_offset = _parse_hrv_time(time_str)
-                        if bpm is not None and time_offset is not None:
-                            hrv_beats_count += 1
-                            hrv_beats_batch.append(
+                    # A row with no content (self-closing) has no children to scan.
+                    if children_bytes:
+                        # Extract MetadataEntry children in any attribute order.
+                        for meta_match in _METADATA_RE.finditer(children_bytes):
+                            meta_attrs = _parse_attributes(meta_match.group("body"))
+                            if "key" not in meta_attrs or "value" not in meta_attrs:
+                                continue
+                            record_metadata_count += 1
+                            record_metadata_batch.append(
                                 {
                                     "worker_idx": worker_idx,
                                     "parent_local_id": record_id,
-                                    "bpm": bpm,
-                                    "time_offset": time_offset,
+                                    "key": _decode_bytes_to_str(meta_attrs.group("key")),
+                                    "value": _decode_bytes_to_str(meta_attrs.group("value")),
                                 }
                             )
-                        elif time_offset is None:
-                            hrv_beats_unparsed_count += 1
+
+                        # Extract HRV beats. Apple uses a clock-format time value;
+                        # numeric offsets remain supported for older exports.
+                        for hrv_match in _HRV_BEAT_RE.finditer(children_bytes):
+                            hrv_attrs = _parse_attributes(hrv_match.group("body"))
+                            bpm = _parse_int(_decode_bytes_to_str(hrv_attrs.group("bpm")))
+                            time_str = _decode_bytes_to_str(hrv_attrs.group("time"))
+                            time_offset = _parse_hrv_time(time_str)
+                            if bpm is not None and time_offset is not None:
+                                hrv_beats_count += 1
+                                hrv_beats_batch.append(
+                                    {
+                                        "worker_idx": worker_idx,
+                                        "parent_local_id": record_id,
+                                        "bpm": bpm,
+                                        "time_offset": time_offset,
+                                    }
+                                )
+                            elif time_offset is None:
+                                hrv_beats_unparsed_count += 1
 
                     # Flush if batches are full
                     if len(records_batch) >= row_group_size:
@@ -763,12 +890,6 @@ def parse_byte_range(
                         for name in ("workoutActivityType", "sourceName", "startDate", "endDate")
                     ):
                         continue
-
-                    # Extract device separately
-                    device_match = _WORKOUT_DEVICE_RE.search(attrs_bytes)
-                    device_raw = (
-                        _decode_bytes_to_str(device_match.group("device")) if device_match else None
-                    )
 
                     # Build workout dict
                     workout = {
@@ -793,7 +914,7 @@ def parse_byte_range(
                             if attr_match.group("sourceVersion")
                             else None
                         ),
-                        "device": _extract_device(device_raw),
+                        "device": _extract_device(_decode_bytes_to_str(attr_match.group("device"))),
                         "creation_date": _parse_timestamp_to_datetime(
                             _decode_bytes_to_str(attr_match.group("creationDate"))
                             if attr_match.group("creationDate")
@@ -895,8 +1016,11 @@ def parse_byte_range(
                             }
                         )
 
-                    # Extract MetadataEntry children in any attribute order.
-                    for meta_match in _METADATA_RE.finditer(children_bytes):
+                    # Extract the workout's own MetadataEntry children in any
+                    # attribute order. Entries inside a WorkoutRoute are skipped.
+                    for meta_match in _METADATA_RE.finditer(
+                        _workout_direct_content(children_bytes)
+                    ):
                         meta_attrs = _parse_attributes(meta_match.group("body"))
                         if "key" not in meta_attrs or "value" not in meta_attrs:
                             continue
@@ -928,61 +1052,20 @@ def parse_byte_range(
                     # Extract attributes
                     attr_match = _parse_attributes(attrs_bytes)
                     if not all(
-                        attr_match.group(name)
-                        for name in (
-                            "dateComponents",
-                            "activeEnergyBurned",
-                            "activeEnergyBurnedGoal",
-                            "activeEnergyBurnedUnit",
-                            "appleMoveTime",
-                            "appleMoveTimeGoal",
-                            "appleExerciseTime",
-                            "appleExerciseTimeGoal",
-                            "appleStandHours",
-                            "appleStandHoursGoal",
-                        )
-                    ):
+                        attr_match.group(name) for name in _SUMMARY_REQUIRED_ATTRIBUTES
+                    ) or _summary_goal_unreadable(attr_match, attrs_bytes):
                         continue
 
-                    # Build summary dict
-                    summary = {
+                    # Build summary dict. An unreadable value is stored as NULL
+                    # for that field only; the row and its other fields are kept.
+                    summary: dict[str, Any] = {
                         "date_components": _decode_bytes_to_str(attr_match.group("dateComponents")),
-                        "active_energy_burned": _parse_float(
-                            _decode_bytes_to_str(attr_match.group("activeEnergyBurned"))
-                        )
-                        or 0.0,
-                        "active_energy_burned_goal": _parse_float(
-                            _decode_bytes_to_str(attr_match.group("activeEnergyBurnedGoal"))
-                        )
-                        or 0.0,
                         "active_energy_burned_unit": _decode_bytes_to_str(
                             attr_match.group("activeEnergyBurnedUnit")
                         ),
-                        "apple_move_time": _parse_float(
-                            _decode_bytes_to_str(attr_match.group("appleMoveTime"))
-                        )
-                        or 0.0,
-                        "apple_move_time_goal": _parse_float(
-                            _decode_bytes_to_str(attr_match.group("appleMoveTimeGoal"))
-                        )
-                        or 0.0,
-                        "apple_exercise_time": _parse_float(
-                            _decode_bytes_to_str(attr_match.group("appleExerciseTime"))
-                        )
-                        or 0.0,
-                        "apple_exercise_time_goal": _parse_float(
-                            _decode_bytes_to_str(attr_match.group("appleExerciseTimeGoal"))
-                        )
-                        or 0.0,
-                        "apple_stand_hours": _parse_int(
-                            _decode_bytes_to_str(attr_match.group("appleStandHours"))
-                        )
-                        or 0,
-                        "apple_stand_hours_goal": _parse_int(
-                            _decode_bytes_to_str(attr_match.group("appleStandHoursGoal"))
-                        )
-                        or 0,
                     }
+                    for column, name, parse_value in _SUMMARY_VALUE_COLUMNS:
+                        summary[column] = parse_value(_decode_bytes_to_str(attr_match.group(name)))
                     activity_summaries_batch.append(summary)
 
                     # Flush if batch is full

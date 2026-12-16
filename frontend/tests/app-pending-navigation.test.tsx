@@ -1,3 +1,4 @@
+import { localProvider } from './fixtures'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
@@ -5,8 +6,6 @@ import { App } from '@/app'
 import * as dashboard from '@/api/dashboard'
 import * as settings from '@/api/settings'
 import * as conversations from '@/api/conversations'
-
-vi.mock('echarts-for-react', () => ({ default: () => <div data-testid="echarts" /> }))
 
 const server = setupServer(
   http.get('/health', () => HttpResponse.json({ status: 'ok' })),
@@ -30,7 +29,7 @@ function deferred<T>() {
 }
 const NO_DATA: settings.Settings = {
   dataset: null,
-  provider: { mode: 'local_only', model: null, egress_categories: [] },
+  provider: localProvider,
   storage: {
     app_state_bytes: 0,
     health_db_bytes: 0,
@@ -101,12 +100,12 @@ it('commits enabled Chat with all eight panels pending, aborts old signals and i
     ),
   )
   const capability = deferred<settings.Settings>()
-  vi.spyOn(settings, 'fetchSettings').mockReturnValue(capability.promise)
+  vi.spyOn(settings, 'fetchChatSettings').mockReturnValue(capability.promise)
   render(<App />)
   await waitFor(() => expect(pending).toHaveLength(8))
   expect(pending.every(({ signal }) => signal && !signal.aborted)).toBe(true)
 
-  fireEvent.click(screen.getByRole('button', { name: 'Chat', exact: true }))
+  fireEvent.click(screen.getByRole('button', { name: 'Chat' }))
   const input = screen.getByPlaceholderText('Ask about your health data…')
   expect(input).toBeVisible()
   expect(input).toBeEnabled()
@@ -124,17 +123,17 @@ it('commits enabled Chat with all eight panels pending, aborts old signals and i
 
 it('distinguishes shell readiness from pending Settings capabilities', async () => {
   const capability = deferred<settings.Settings>()
-  vi.spyOn(settings, 'fetchSettings').mockReturnValue(capability.promise)
+  vi.spyOn(settings, 'fetchChatSettings').mockReturnValue(capability.promise)
   render(<App />)
   expect(screen.getByPlaceholderText('Ask about your health data…')).toBeEnabled()
   expect(screen.getByText('Loading available questions…')).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Open Settings to import' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Import in Settings' })).not.toBeInTheDocument()
   await act(async () => capability.resolve(NO_DATA))
-  expect(screen.getByRole('button', { name: 'Open Settings to import' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Import in Settings' })).toBeVisible()
 })
 
 it('does not label a visible shell as a restored conversation before selected history arrives', async () => {
-  vi.spyOn(settings, 'fetchSettings').mockResolvedValue(NO_DATA)
+  vi.spyOn(settings, 'fetchChatSettings').mockResolvedValue(NO_DATA)
   vi.spyOn(conversations, 'listConversations').mockResolvedValue([
     {
       id: 'synthetic-history',
@@ -146,10 +145,9 @@ it('does not label a visible shell as a restored conversation before selected hi
   const history = deferred<conversations.StoredTurn[]>()
   vi.spyOn(conversations, 'getConversationTurns').mockReturnValue(history.promise)
   render(<App />)
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Synthetic saved conversation', exact: true }),
-  )
-  expect(screen.getByPlaceholderText('Ask about your health data…')).toBeEnabled()
+  fireEvent.click(await screen.findByRole('button', { name: 'Synthetic saved conversation' }))
+  expect(screen.getByRole('button', { name: 'Import in Settings' })).toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Conversation' })).not.toBeInTheDocument()
   expect(screen.queryByText('Synthetic stored question')).not.toBeInTheDocument()
   expect(screen.queryByText('Synthetic stored answer')).not.toBeInTheDocument()
   await act(async () =>

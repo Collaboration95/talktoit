@@ -13,7 +13,10 @@ from app.state.app_state import AppStateRepository
 
 
 def test_dry_run_report_is_json_and_does_not_open_database(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.delenv("TTI_INGEST_WORKERS", raising=False)
     export = tmp_path / "export.xml"
+    monkeypatch.setenv("TTI_DB_PATH", str(tmp_path / "health.duckdb"))
+    monkeypatch.setenv("TTI_APP_STATE_PATH", str(tmp_path / "state.sqlite"))
     export.write_text("<HealthData/>")
     monkeypatch.setattr(sys, "argv", ["ingest", str(export), "--dry-run-report"])
     run.main()
@@ -35,6 +38,7 @@ def test_dry_run_report_is_json_and_does_not_open_database(monkeypatch, tmp_path
 
 def test_completed_report_is_non_sensitive_structured_json(monkeypatch, tmp_path, capsys) -> None:
     """A completed generated import exposes policy and timing without source contents."""
+    monkeypatch.delenv("TTI_INGEST_WORKERS", raising=False)
     export = tmp_path / "export.xml"
     export.write_text(
         "<HealthData>"

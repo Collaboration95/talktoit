@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+<defs>
+<linearGradient id="b" x1="88%" y1="6%" x2="12%" y2="94%"><stop offset="0" stop-color="#104655"/><stop offset="1" stop-color="#04151e"/></linearGradient>
+<linearGradient id="c" x1="88%" y1="6%" x2="12%" y2="94%"><stop offset="0" stop-color="#d8fefb"/><stop offset="1" stop-color="#28c8b3"/></linearGradient>
+<path id="p" d="M68 -4C75 11 36 17 16 26C-4 35 -18 54 -48 53C-78 52 -121.2 43.3 -114 28C-106 11 -25 -34 6 -32C37 -30 61 -19 68 -4Z"/>
+</defs>
+<rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="url(#b)" stroke="#5eead4" stroke-opacity=".24"/>
+<use href="#p" transform="translate(19.2 14.5) rotate(3) scale(.132 .19)" fill="#0e606b" stroke="#5eead4" stroke-opacity=".45" stroke-width="4.8"/>
+<use href="#p" transform="translate(18.5 15) rotate(-1) scale(.095 .137)" fill="#020b12" fill-opacity=".6"/>
+<use href="#p" transform="translate(19.2 14) rotate(-1) scale(.095 .137)" fill="#1fb0a2" stroke="#99f6e4" stroke-opacity=".65" stroke-width="6.8"/>
+<use href="#p" transform="translate(18.6 14.4) rotate(-5) scale(.06 .086)" fill="#020b12" fill-opacity=".6"/>
+<use href="#p" transform="translate(19.2 13.5) rotate(-5) scale(.06 .086)" fill="url(#c)" stroke="#ecfeff" stroke-opacity=".88" stroke-width="10.5"/>
+</svg>

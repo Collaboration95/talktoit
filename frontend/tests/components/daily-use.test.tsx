@@ -6,9 +6,9 @@ import { SettingsView } from '@/components/settings-view'
 import { ChatView } from '@/components/chat-view'
 import { App } from '@/app'
 import { TemplateDispatch } from '@/components/template-dispatch'
+import type { ProviderConfig } from '@/api/settings'
+import { localProvider } from '../fixtures'
 
-vi.mock('echarts-for-react', () => ({ default: () => <div data-testid="echarts" /> }))
-vi.mock('@tremor/react', () => ({ BarList: () => <div /> }))
 const settings = {
   dataset: {
     counts: { records: 7, workouts: 0 },
@@ -19,7 +19,7 @@ const settings = {
     imported_at: '2026-02-01T00:00:00Z',
     activated_at: '2026-02-01T00:00:00Z',
   },
-  provider: { provider: 'local', mode: 'local_only', egress_categories: [] },
+  provider: localProvider,
   storage: { cache: { entries: 0, bytes: 0 } },
   quality: {
     active: true,
@@ -63,40 +63,39 @@ it('offers steps-only prompts and retains the selected question with its answer'
     ),
   )
   render(<ChatView />)
-  const prompt = await screen.findByRole('button', { name: 'Show my steps trend this year' })
+  const prompt = await screen.findByRole('button', { name: 'Show my daily steps this month' })
   expect(screen.queryByRole('button', { name: /last.*run|compare|sleep/i })).not.toBeInTheDocument()
   await userEvent.click(prompt)
   expect(await screen.findByText('No matching measurements.')).toBeInTheDocument()
-  expect(screen.getByText('Show my steps trend this year')).toBeInTheDocument()
+  expect(screen.getByText('Show my daily steps this month')).toBeInTheDocument()
   expect(screen.queryByText(/start it in Settings/i)).not.toBeInTheDocument()
 })
 
 it.each(['malformed', 'available'])(
-  'uses the Settings %s numeric state for the steps starter and availability label',
+  'uses the Settings %s numeric state for the steps starter without redundant availability inventory',
   async (state) => {
     server.use(
       http.get('/api/settings', () =>
         HttpResponse.json({
           ...settings,
-          quality: { ...settings.quality, metric_states: { steps: state, sleep: 'available' } },
+          quality: { ...settings.quality, metric_states: { steps: state, distance: 'available' } },
         }),
       ),
     )
     render(<ChatView />)
     if (state === 'malformed') {
       expect(await screen.findByText(/No supported starter questions/i)).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /steps trend/i })).not.toBeInTheDocument()
-      expect(screen.queryByText(/^Available: Steps$/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /steps/i })).not.toBeInTheDocument()
     } else {
       expect(
-        await screen.findByRole('button', { name: 'Show my steps trend this year' }),
+        await screen.findByRole('button', { name: 'Show my daily steps this month' }),
       ).toBeInTheDocument()
-      expect(screen.getByText(/^Available: Steps$/)).toBeInTheDocument()
     }
+    expect(screen.queryByText(/^Available:/i)).not.toBeInTheDocument()
   },
 )
 
-it('offers workout prompts only for workouts and no invented prompts for unsupported metrics', async () => {
+it('offers workout-only, sleep-only, and empty starter states honestly from Settings capabilities', async () => {
   server.use(
     http.get('/api/settings', () =>
       HttpResponse.json({
@@ -108,8 +107,9 @@ it('offers workout prompts only for workouts and no invented prompts for unsuppo
   )
   const view = render(<ChatView />)
   expect(await screen.findByRole('button', { name: 'Show my last workout' })).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: /steps trend/i })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /steps|training volume/i })).not.toBeInTheDocument()
   view.unmount()
+
   server.use(
     http.get('/api/settings', () =>
       HttpResponse.json({
@@ -118,8 +118,107 @@ it('offers workout prompts only for workouts and no invented prompts for unsuppo
       }),
     ),
   )
+  const sleepView = render(<ChatView />)
+  expect(
+    await screen.findByRole('button', { name: 'Show my daily sleep coverage this month' }),
+  ).toBeInTheDocument()
+  sleepView.unmount()
+
+  server.use(
+    http.get('/api/settings', () =>
+      HttpResponse.json({
+        ...settings,
+        quality: {
+          ...settings.quality,
+          metric_states: { distance: 'available', sleep: 'malformed' },
+        },
+      }),
+    ),
+  )
   render(<ChatView />)
   expect(await screen.findByText(/No supported starter questions/i)).toBeInTheDocument()
+})
+
+it('wires dataset coverage dates into starter questions and submits the exact selected question', async () => {
+  let submittedQuestion: string | undefined
+  server.use(
+    http.get('/api/settings', () =>
+      HttpResponse.json({
+        ...settings,
+        dataset: {
+          ...settings.dataset,
+          coverage_start: '2026-06-03',
+          coverage_end: '2026-06-12',
+          counts: { records: 20, workouts: 1 },
+        },
+        quality: {
+          ...settings.quality,
+          coverage_start: '2026-06-03',
+          coverage_end: '2026-06-12',
+          metric_states: { steps: 'available', sleep: 'available' },
+        },
+      }),
+    ),
+    http.post('/api/conversations', () => HttpResponse.json({ id: 'c2' })),
+    http.post('/api/chat', async ({ request }) => {
+      const body = (await request.json()) as { question?: string }
+      submittedQuestion = body.question
+      return HttpResponse.json({
+        template_id: 'fallback',
+        data: { text: 'Coverage checked.', table: null, reason: 'no_matching_data' },
+        narrative: '',
+      })
+    }),
+  )
+  render(<ChatView />)
+  expect(
+    await screen.findByRole('button', { name: 'Show my daily steps from 3–12 June 2026' }),
+  ).toBeInTheDocument()
+  const sleepButton = screen.getByRole('button', {
+    name: 'Show my daily sleep coverage from 3–12 June 2026',
+  })
+  await userEvent.click(sleepButton)
+  expect(await screen.findByText('Coverage checked.')).toBeInTheDocument()
+  expect(submittedQuestion).toBe('Show my daily sleep coverage from 3–12 June 2026')
+})
+
+it('hides reversed imported coverage dates in ChatView and formats single-day coverage once', async () => {
+  server.use(
+    http.get('/api/settings', () =>
+      HttpResponse.json({
+        ...settings,
+        dataset: {
+          ...settings.dataset,
+          coverage_start: '2026-06-10',
+          coverage_end: '2026-06-01',
+        },
+      }),
+    ),
+  )
+  const reversedView = render(<ChatView />)
+  expect(
+    await screen.findByRole('button', { name: 'Show my daily steps this month' }),
+  ).toBeInTheDocument()
+  expect(screen.queryByText(/Imported data ·/)).not.toBeInTheDocument()
+  reversedView.unmount()
+
+  server.use(
+    http.get('/api/settings', () =>
+      HttpResponse.json({
+        ...settings,
+        dataset: {
+          ...settings.dataset,
+          coverage_start: '2026-06-15',
+          coverage_end: '2026-06-15',
+        },
+      }),
+    ),
+  )
+  render(<ChatView />)
+  expect(
+    await screen.findByRole('button', { name: 'Show my daily steps on 15 June 2026' }),
+  ).toBeInTheDocument()
+  expect(screen.getByText('Imported data · 15 Jun 2026')).toBeInTheDocument()
 })
 
 it('guides a first import and refreshes capabilities on return', async () => {
@@ -130,14 +229,14 @@ it('guides a first import and refreshes capabilities on return', async () => {
     ),
   )
   render(<App />)
-  await userEvent.click(await screen.findByRole('button', { name: /open settings to import/i }))
+  await userEvent.click(await screen.findByRole('button', { name: /import in settings/i }))
   expect(await screen.findByText('Import Apple Health data')).toBeInTheDocument()
   expect(screen.getByText(/Export All Health Data/i)).toBeInTheDocument()
   expect(screen.getByText(/companion GPX files/i)).toBeInTheDocument()
   imported = true
   await userEvent.click(screen.getByRole('button', { name: 'Chat' }))
   expect(
-    await screen.findByRole('button', { name: 'Show my steps trend this year' }),
+    await screen.findByRole('button', { name: 'Show my daily steps this month' }),
   ).toBeInTheDocument()
 })
 
@@ -148,7 +247,7 @@ it('recovers capability loading failures with retry', async () => {
   server.use(http.get('/api/settings', () => HttpResponse.json(settings)))
   await userEvent.click(screen.getByRole('button', { name: 'Retry available questions' }))
   expect(
-    await screen.findByRole('button', { name: 'Show my steps trend this year' }),
+    await screen.findByRole('button', { name: 'Show my daily steps this month' }),
   ).toBeInTheDocument()
 })
 
@@ -259,7 +358,7 @@ it('keeps saved egress visible until provider changes are saved', async () => {
   server.use(
     http.get('/api/settings', () => HttpResponse.json(saved)),
     http.put('/api/settings/provider', async ({ request }) => {
-      const body = (await request.json()) as { provider: string; mode: string }
+      const body = (await request.json()) as Pick<ProviderConfig, 'provider' | 'mode'>
       saved = {
         ...settings,
         provider: {
@@ -276,10 +375,10 @@ it('keeps saved egress visible until provider changes are saved', async () => {
   )
   render(<SettingsView />)
   const privacy = await screen.findByRole('region', { name: 'Privacy' })
-  expect(within(privacy).getByText('None — everything stays on this device')).toBeInTheDocument()
+  expect(within(privacy).getByText('Off')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Groq' }))
   await userEvent.selectOptions(screen.getByRole('combobox'), 'remote_planning')
-  expect(within(privacy).getByText('None — everything stays on this device')).toBeInTheDocument()
+  expect(within(privacy).getByText('Off')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Save provider' }))
   expect(
     await screen.findByText('question text and dataset metadata (planning)'),
@@ -320,7 +419,7 @@ it('does not let a stale running poll replace the cancelled job or a newer uploa
     value: async () => new TextEncoder().encode('<HealthData />').buffer,
   })
   await userEvent.upload(screen.getByLabelText('Apple Health export file'), file)
-  await userEvent.click(screen.getByRole('button', { name: 'Import export' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Import health data' }))
   expect(await screen.findByText('Imported 3 workouts.')).toBeInTheDocument()
   await act(async () => {
     finishPoll?.()

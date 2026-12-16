@@ -27,10 +27,10 @@ def test_legacy_ingest_preserves_category_text_value(tmp_path) -> None:
     conn = duckdb.connect(":memory:")
     ingest(export, conn)
 
-    assert (
-        conn.execute("SELECT text_value FROM records WHERE type LIKE 'HKCategory%' ").fetchone()[0]
-        == "HKCategoryValueSleepAnalysisAsleepCore"
-    )
+    category = conn.execute(
+        "SELECT text_value FROM records WHERE type LIKE 'HKCategory%' "
+    ).fetchone()
+    assert category == ("HKCategoryValueSleepAnalysisAsleepCore",)
     assert conn.execute(
         "SELECT value, text_value FROM records WHERE type LIKE 'HKQuantity%' "
     ).fetchone() == (123.0, None)

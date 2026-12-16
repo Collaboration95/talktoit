@@ -3,48 +3,79 @@
 # FastAPI dependency defaults are intentional for route injection.
 # ruff: noqa: B008
 
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_app_state_repository
 from app.db.connection import dataset_snapshot
+from app.db.dataset_lifecycle import DatasetBusyError, DatasetRecoveryError
+from app.models.errors import ProblemDetail
 from app.state.app_state import AppStateRepository
 
 router = APIRouter(prefix="/api/conversations")
 
 
 class ConversationCreate(BaseModel):
-    """Input for a local conversation."""
+    """Input for a local conversation.
+
+    ``expected_dataset_version_id`` is an optional precondition: when present, the
+    conversation is created only if that import is still active.
+    """
 
     title: str = Field(default="New conversation", max_length=160)
+    expected_dataset_version_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ConversationRename(BaseModel):
     """Validated local conversation title."""
 
-    title: str = Field(min_length=1, max_length=160)
+    title: str = Field(min_length=1, max_length=160, pattern=r"\S")
 
 
 @router.post("")
-async def create_conversation(
+def create_conversation(
     body: ConversationCreate, repo: AppStateRepository = Depends(get_app_state_repository)
 ) -> dict[str, str]:
-    """Create a local dataset-scoped conversation."""
-    with dataset_snapshot() as snapshot:
-        active = snapshot.dataset
-        return {"id": repo.create_conversation(body.title, active.id if active else None)}
+    """Create a local dataset-scoped conversation, optionally only for an expected import."""
+    expected = body.expected_dataset_version_id
+    try:
+        with dataset_snapshot() as snapshot:
+            active_id = snapshot.dataset.id if snapshot.dataset else None
+            # Compare and insert under the same snapshot, so the import cannot change in between.
+            if expected is not None and active_id != expected:
+                detail = ProblemDetail(
+                    code="data_unavailable",
+                    message="The active import changed. Review your question and try again.",
+                    request_id=f"req_{uuid.uuid4().hex[:12]}",
+                )
+                raise HTTPException(status_code=409, detail=detail.model_dump(mode="json"))
+            return {"id": repo.create_conversation(body.title, active_id)}
+    except (DatasetBusyError, DatasetRecoveryError) as exc:
+        if expected is None:
+            raise
+        # A guarded request reports busy data as a plain retryable conflict, never as scope loss.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("")
-async def list_conversations(
-    search: str = "", repo: AppStateRepository = Depends(get_app_state_repository)
+def list_conversations(
+    search: str = "",
+    repo: AppStateRepository = Depends(get_app_state_repository),
+    *,
+    archived: bool = False,
 ) -> list[dict[str, object]]:
-    """List local conversations with title-only local search."""
-    return repo.list_conversations(search)
+    """List active conversations, or only archived ones when archived=true.
+
+    Search performs a trimmed, literal, case-insensitive substring match against
+    local conversation titles, turn questions, and user-facing stored answer fields.
+    """
+    return repo.list_conversations(search, archived=archived)
 
 
 @router.get("/{conversation_id}/turns")
-async def get_turns(
+def get_turns(
     conversation_id: str, repo: AppStateRepository = Depends(get_app_state_repository)
 ) -> list[dict[str, object]]:
     """Read a conversation's immutable local transcript."""
@@ -52,7 +83,7 @@ async def get_turns(
 
 
 @router.get("/{conversation_id}/turns/{turn_id}")
-async def get_turn(
+def get_turn(
     conversation_id: str, turn_id: str, repo: AppStateRepository = Depends(get_app_state_repository)
 ) -> dict[str, object]:
     """Read one scoped local turn, including a pending or terminal state."""
@@ -63,7 +94,7 @@ async def get_turn(
 
 
 @router.post("/{conversation_id}/turns/{turn_id}/cancel")
-async def cancel_turn(
+def cancel_turn(
     conversation_id: str, turn_id: str, repo: AppStateRepository = Depends(get_app_state_repository)
 ) -> dict[str, bool]:
     """Mark only a scoped pending turn as cancelled and retryable."""
@@ -78,7 +109,7 @@ async def cancel_turn(
 
 
 @router.patch("/{conversation_id}")
-async def rename_conversation(
+def rename_conversation(
     conversation_id: str,
     body: ConversationRename,
     repo: AppStateRepository = Depends(get_app_state_repository),
@@ -90,7 +121,7 @@ async def rename_conversation(
 
 
 @router.post("/{conversation_id}/archive")
-async def archive_conversation(
+def archive_conversation(
     conversation_id: str, repo: AppStateRepository = Depends(get_app_state_repository)
 ) -> dict[str, bool]:
     """Archive one local transcript without deleting its turns."""
@@ -99,8 +130,18 @@ async def archive_conversation(
     return {"ok": True}
 
 
+@router.post("/{conversation_id}/restore")
+def restore_conversation(
+    conversation_id: str, repo: AppStateRepository = Depends(get_app_state_repository)
+) -> dict[str, bool]:
+    """Restore one archived local conversation while preserving its transcript and timestamps."""
+    if not repo.restore_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"ok": True}
+
+
 @router.delete("/{conversation_id}")
-async def delete_conversation(
+def delete_conversation(
     conversation_id: str, repo: AppStateRepository = Depends(get_app_state_repository)
 ) -> dict[str, bool]:
     """Delete only a selected local conversation after client confirmation."""

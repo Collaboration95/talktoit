@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import duckdb
+import openai
 import pytest
 
 from app.bench.runner import run_benchmark
@@ -67,11 +68,11 @@ def isolated_state(tmp_path, monkeypatch) -> DiagnosticsRepository:
     return repo
 
 
-def _stub_client() -> object:
-    """A client that is never awaited: the deterministic path stays local."""
+def _stub_client() -> openai.AsyncOpenAI:
+    """A spec'd AsyncOpenAI client that is never awaited: the deterministic path stays local."""
     from unittest.mock import MagicMock
 
-    return MagicMock()
+    return MagicMock(spec=openai.AsyncOpenAI)
 
 
 def test_registry_microquery_benchmark(seeded_db) -> None:
@@ -101,8 +102,10 @@ def test_deterministic_chat_benchmark(seeded_db, isolated_state) -> None:
     """A recognised question resolves locally without touching a provider."""
     import asyncio
 
+    client = _stub_client()
+
     def run() -> str:
-        orchestrator = ChatOrchestrator(client=_stub_client(), conn=seeded_db)
+        orchestrator = ChatOrchestrator(client=client, conn=seeded_db)
         return asyncio.run(orchestrator.answer("show my last run")).metadata.provenance
 
     result, duration_ms = run_benchmark("deterministic_chat", THRESHOLDS["deterministic_chat"], run)

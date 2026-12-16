@@ -1,6 +1,8 @@
-"""Tests for worker count invariance - verifies parallel execution correctness."""
+"""Verify row counts, values and parent links across V2 worker counts."""
 
-from itertools import pairwise
+import re
+from datetime import UTC, datetime, timedelta, timezone
+from itertools import cycle, pairwise
 from pathlib import Path
 
 import duckdb
@@ -8,104 +10,58 @@ import pytest
 
 from app.ingest.coordinator import ingest_v2, split_boundaries
 
-
-@pytest.fixture
-def sample_xml():
-    """Path to sample XML file."""
-    return "tests/fixtures/sample.xml"
-
-
-@pytest.fixture
-def db():
-    """Create an in-memory DuckDB database."""
-    conn = duckdb.connect(":memory:")
-    yield conn
-    conn.close()
-
-
-def test_worker_count_invariance_1_worker(sample_xml, db):
-    """Test ingestion with 1 worker."""
-    stats = ingest_v2(sample_xml, db, n_workers=1)
-
-    # Verify row counts
-    assert stats["records"] == 40
-    assert stats["record_metadata"] == 7
-    assert stats["hrv_beats"] == 7
-    assert stats["workouts"] == 3
-    assert stats["workout_events"] == 6
-    assert stats["workout_statistics"] == 8
-    assert stats["workout_routes"] == 2
-    assert stats["workout_metadata"] == 12
-    assert stats["activity_summaries"] == 5
+SAMPLE = Path(__file__).resolve().parents[1] / "fixtures" / "sample.xml"
+EXPECTED_COUNTS = {
+    "records": 40,
+    "record_metadata": 7,
+    "hrv_beats": 7,
+    "workouts": 3,
+    "workout_events": 6,
+    "workout_statistics": 8,
+    "workout_routes": 2,
+    "workout_metadata": 12,
+    "activity_summaries": 5,
+}
 
 
-def test_worker_count_invariance_2_workers(sample_xml, db):
-    """Test ingestion with 2 workers."""
-    stats = ingest_v2(sample_xml, db, n_workers=2)
-
-    # Verify row counts - should be identical to 1 worker
-    assert stats["records"] == 40
-    assert stats["record_metadata"] == 7
-    assert stats["hrv_beats"] == 7
-    assert stats["workouts"] == 3
-    assert stats["workout_events"] == 6
-    assert stats["workout_statistics"] == 8
-    assert stats["workout_routes"] == 2
-    assert stats["workout_metadata"] == 12
-    assert stats["activity_summaries"] == 5
+@pytest.fixture(autouse=True)
+def isolate_shards(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("TTI_INGEST_SHARDS", str(tmp_path / "shards"))
 
 
-def test_worker_count_invariance_4_workers(sample_xml, db):
-    """Test ingestion with 4 workers."""
-    stats = ingest_v2(sample_xml, db, n_workers=4)
-
-    # Verify row counts - should be identical to 1 worker
-    assert stats["records"] == 40
-    assert stats["record_metadata"] == 7
-    assert stats["hrv_beats"] == 7
-    assert stats["workouts"] == 3
-    assert stats["workout_events"] == 6
-    assert stats["workout_statistics"] == 8
-    assert stats["workout_routes"] == 2
-    assert stats["workout_metadata"] == 12
-    assert stats["activity_summaries"] == 5
+def _ingest_rows(export: Path, workers: int):
+    with duckdb.connect(":memory:") as conn:
+        counts = ingest_v2(str(export), conn, n_workers=workers)
+        rows = {table: conn.table(table).order("ALL").fetchall() for table in EXPECTED_COUNTS}
+        for table, count in EXPECTED_COUNTS.items():
+            assert counts[table] == len(rows[table]) == count, table
+        return rows
 
 
-def test_worker_count_invariance_6_workers(sample_xml, db):
-    """Test ingestion with 6 workers."""
-    stats = ingest_v2(sample_xml, db, n_workers=6)
-
-    # Verify row counts - should be identical to 1 worker
-    assert stats["records"] == 40
-    assert stats["record_metadata"] == 7
-    assert stats["hrv_beats"] == 7
-    assert stats["workouts"] == 3
-    assert stats["workout_events"] == 6
-    assert stats["workout_statistics"] == 8
-    assert stats["workout_routes"] == 2
-    assert stats["workout_metadata"] == 12
-    assert stats["activity_summaries"] == 5
+@pytest.fixture(scope="module")
+def reference_rows(tmp_path_factory: pytest.TempPathFactory):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TTI_INGEST_SHARDS", str(tmp_path_factory.mktemp("reference-shards")))
+        return _ingest_rows(SAMPLE, 1)
 
 
-def test_worker_count_invariance_8_workers(sample_xml, db):
-    """Test the configured worker-count ceiling on the fixture."""
-    stats = ingest_v2(sample_xml, db, n_workers=8)
+def test_single_worker_known_values(reference_rows):
+    workouts = {row[1]: row for row in reference_rows["workouts"]}
+    assert workouts.keys() == {"Running", "Cycling", "TraditionalStrengthTraining"}
+    assert workouts["Running"][2:4] == (45.5, "min")
+    assert workouts["Running"][8] == datetime(2026, 6, 4, 23)
 
-    assert stats["records"] == 40
-    assert stats["record_metadata"] == 7
-    assert stats["hrv_beats"] == 7
-    assert stats["workouts"] == 3
-    assert stats["workout_events"] == 6
-    assert stats["workout_statistics"] == 8
-    assert stats["workout_routes"] == 2
-    assert stats["workout_metadata"] == 12
-    assert stats["activity_summaries"] == 5
+
+@pytest.mark.parametrize("n_workers", [2, 4, 6, 8])
+def test_data_consistency_across_worker_counts(reference_rows, n_workers: int):
+    """Compare every field, including IDs, foreign keys, units and UTC timestamps."""
+    assert _ingest_rows(SAMPLE, n_workers) == reference_rows
 
 
 @pytest.mark.parametrize("n_workers", [1, 2, 4, 6, 8])
-def test_boundaries_are_contiguous_and_start_on_top_level_tags(sample_xml, n_workers):
+def test_boundaries_are_contiguous_and_start_on_top_level_tags(n_workers: int):
     """Worker ranges cover the file without splitting a top-level element."""
-    data = Path(sample_xml).read_bytes()
+    data = SAMPLE.read_bytes()
     ranges = split_boundaries(data, n_workers)
 
     assert ranges[0][0] == 0
@@ -115,64 +71,24 @@ def test_boundaries_are_contiguous_and_start_on_top_level_tags(sample_xml, n_wor
         assert data.startswith((b"<Record", b"<Workout", b"<ActivitySummary"), start)
 
 
-def test_data_consistency_across_worker_counts(sample_xml):
-    """Test that data is consistent across different worker counts."""
-    # Run with 1 worker
-    db1 = duckdb.connect(":memory:")
-    stats1 = ingest_v2(sample_xml, db1, n_workers=1)
+def test_mixed_zoned_records_and_workout_children_survive_reconciliation(
+    reference_rows, tmp_path: Path
+) -> None:
+    """The same instants in Apple and ISO notation should produce identical rows and IDs."""
+    source = SAMPLE.read_text(encoding="utf-8")
+    zones = cycle([UTC, timezone(-timedelta(hours=3, minutes=30)), None])
 
-    # Get all record IDs with 1 worker
-    records_1 = db1.execute("SELECT id, type, value FROM records ORDER BY id").fetchall()
+    def iso_or_apple(match: re.Match[str]) -> str:
+        zone = next(zones)
+        if zone is None:
+            return match[0]
+        instant = datetime.strptime(match[0], "%Y-%m-%d %H:%M:%S %z")
+        return instant.astimezone(zone).isoformat().replace("+00:00", "Z")
 
-    # Run with 4 workers
-    db4 = duckdb.connect(":memory:")
-    stats4 = ingest_v2(sample_xml, db4, n_workers=4)
+    mixed = tmp_path / "mixed.xml"
+    xml = re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}", iso_or_apple, source)
+    assert 'Z"' in xml and '-03:30"' in xml and ' +0800"' in xml
+    mixed.write_text(xml, encoding="utf-8")
 
-    # Get all record IDs with 4 workers
-    records_4 = db4.execute("SELECT id, type, value FROM records ORDER BY id").fetchall()
-
-    # Verify counts match
-    assert len(records_1) == len(records_4)
-    assert stats1["records"] == stats4["records"]
-
-    # Verify data is identical (IDs might be assigned differently, but data should match)
-    types_1 = sorted([r[1] for r in records_1])
-    types_4 = sorted([r[1] for r in records_4])
-    assert types_1 == types_4
-
-    values_1 = sorted([r[2] for r in records_1 if r[2] is not None])
-    values_4 = sorted([r[2] for r in records_4 if r[2] is not None])
-    assert values_1 == values_4
-
-    workouts_1 = db1.execute(
-        "SELECT activity_type, duration, duration_unit FROM workouts ORDER BY id"
-    ).fetchall()
-    workouts_4 = db4.execute(
-        "SELECT activity_type, duration, duration_unit FROM workouts ORDER BY id"
-    ).fetchall()
-    assert workouts_1 == workouts_4
-    assert {row[0] for row in workouts_1} == {"Running", "Cycling", "TraditionalStrengthTraining"}
-
-    # Child tables must reconcile to identical rows, not just identical counts.
-    child_queries = {
-        "record_metadata": "SELECT record_id, key, value FROM record_metadata "
-        "ORDER BY record_id, key, value",
-        "hrv_beats": "SELECT record_id, bpm, time_offset FROM hrv_beats "
-        "ORDER BY record_id, time_offset",
-        "workout_events": "SELECT workout_id, type, duration, duration_unit FROM workout_events "
-        "ORDER BY workout_id, date",
-        "workout_statistics": "SELECT workout_id, type, average, minimum, maximum, sum, unit "
-        "FROM workout_statistics ORDER BY workout_id, type",
-        "workout_routes": "SELECT workout_id, source_name, file_path FROM workout_routes "
-        "ORDER BY workout_id",
-        "workout_metadata": "SELECT workout_id, key, value FROM workout_metadata "
-        "ORDER BY workout_id, key",
-    }
-    for table, query in child_queries.items():
-        rows_1 = db1.execute(query).fetchall()
-        rows_4 = db4.execute(query).fetchall()
-        assert rows_1, f"{table} should not be empty for the fixture"
-        assert rows_1 == rows_4, f"{table} rows differ between 1 and 4 workers"
-
-    db1.close()
-    db4.close()
+    assert _ingest_rows(mixed, 1) == reference_rows
+    assert _ingest_rows(mixed, 4) == reference_rows

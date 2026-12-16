@@ -1,0 +1,12 @@
+{
+  "extends": "../backend/pyrightconfig.json",
+  "include": ["."],
+  "exclude": ["**/node_modules", "**/__pycache__", "**/.*", "browser-acceptance/artifacts"],
+  "venvPath": "../backend",
+  "extraPaths": ["../backend", "browser-acceptance"],
+  "reportUnknownArgumentType": true,
+  "reportUnknownMemberType": true,
+  "reportUnknownVariableType": true,
+  "reportInvalidTypeForm": true,
+  "reportUnnecessaryTypeIgnoreComment": true
+}

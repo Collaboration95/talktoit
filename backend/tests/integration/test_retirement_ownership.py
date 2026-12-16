@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import shutil
+import stat
 
 import pytest
 
@@ -23,7 +24,7 @@ def safety_dataset(tmp_path, monkeypatch):
     monkeypatch.setenv("TTI_DB_PATH", str(tmp_path / "health.duckdb"))
     monkeypatch.setenv("TTI_APP_STATE_PATH", str(tmp_path / "state.sqlite"))
     monkeypatch.setenv("TTI_INGEST_SHARDS", str(tmp_path / "shards"))
-    sources = exports(tmp_path)
+    sources = exports(tmp_path, compact=True)
     _child(tmp_path, "import", sources[0])
     return DatasetLifecycle(), AppStateRepository(), sources
 
@@ -66,8 +67,9 @@ def test_replacement_never_inherits_retirement_authority(
         if path == "payload":
             captured = os.stat(path, dir_fd=kwargs["dir_fd"], follow_symlinks=False)
             captured_identity = captured.st_dev, captured.st_ino
+            # Record first: the checks after recovery still see a swallowed mismatch.
+            unlinked.append((original_files.get(captured_identity), captured_identity))
             assert captured_identity in original_files
-            unlinked.append((original_files[captured_identity], captured_identity))
         return real_unlink(path, *args, **kwargs)
 
     def swap():
@@ -123,7 +125,8 @@ def test_replacement_never_inherits_retirement_authority(
     assert all(captured_identity in original_files for _, captured_identity in unlinked)
     if seam in {"before_unlink", "after_manifest"}:
         assert [name for name, _ in unlinked] == ["health.duckdb", "manifest.json"]
-    if seam not in {"before_unlink", "after_manifest"}:
+    else:
+        assert unlinked == []
         assert (saved / "health.duckdb").is_file()
     assert len(json.loads(proof)["generations"]) == 1
 
@@ -202,15 +205,22 @@ def test_cleanup_rejects_nonregular_files_without_following_or_blocking(
     expected = saved.read_bytes()
     if kind == "symlink":
         path.symlink_to(saved)
+        expected_kind = stat.S_IFLNK
     elif kind == "fifo":
         os.mkfifo(path)
+        expected_kind = stat.S_IFIFO
     else:
         path.mkdir()
+        expected_kind = stat.S_IFDIR
+    planted = os.lstat(path)
+    assert stat.S_IFMT(planted.st_mode) == expected_kind
     for _ in range(2):
         assert lifecycle.recover(repo).export_root == sources[2].parent
         assert (lifecycle.root / "retirement.json").read_bytes() == proof
         assert saved.read_bytes() == expected
-        assert path.is_symlink() if kind == "symlink" else path.exists()
+        current = os.lstat(path)
+        assert os.path.samestat(current, planted)
+        assert stat.S_IFMT(current.st_mode) == expected_kind
     if entry != "health.duckdb":
         assert old.is_file()
 

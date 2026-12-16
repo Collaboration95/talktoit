@@ -16,6 +16,7 @@ export function useImportJob() {
   const [discovery, setDiscovery] = useState(0)
   const mounted = useRef(false)
   const revision = useRef(0)
+  const uploadInFlight = useRef<Promise<void> | null>(null)
   const [actions] = useState(() => new Set<AbortController>())
 
   useEffect(() => {
@@ -84,8 +85,15 @@ export function useImportJob() {
     }
   }, [active, jobId])
 
-  async function upload(file: File) {
-    if (uploading || active || discovering || discoveryFailed) return
+  function upload(file: File, includeRoutes = false): Promise<void> {
+    if (uploadInFlight.current) return uploadInFlight.current
+    if (uploading || active || discovering || discoveryFailed) return Promise.resolve()
+    // Share the request until React commits the disabled input, including rapid activation.
+    uploadInFlight.current = startUpload(file, includeRoutes)
+    return uploadInFlight.current
+  }
+
+  async function startUpload(file: File, includeRoutes: boolean) {
     revision.current++
     const controller = new AbortController()
     actions.add(controller)
@@ -93,7 +101,7 @@ export function useImportJob() {
     setError(null)
     setJob(null)
     try {
-      const created = await startImport(file, controller.signal)
+      const created = await startImport(file, controller.signal, includeRoutes)
       if (mounted.current) {
         setJob(created)
         setTracking(true)
@@ -102,6 +110,7 @@ export function useImportJob() {
       if (mounted.current)
         setError('Could not start the import. Check active imports before retrying.')
     } finally {
+      uploadInFlight.current = null
       actions.delete(controller)
       if (mounted.current) setUploading(false)
     }

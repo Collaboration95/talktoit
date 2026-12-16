@@ -1,0 +1,61 @@
+/* Container context and narrow stacked table layout for normal workout detail cards. */
+.tti-workout-detail {
+  container: workout-detail / inline-size;
+}
+
+/* Touch-safe press feedback; scope hover tints to hover-capable pointers. */
+.tti-workout-action-quiet:active {
+  background-color: rgba(15, 92, 82, 0.12);
+  color: #093b35;
+}
+
+.tti-workout-action:active {
+  border-color: rgba(15, 92, 82, 0.35);
+  background-color: rgba(15, 92, 82, 0.1);
+  color: #093b35;
+}
+
+@media (hover: hover) {
+  .tti-workout-action-quiet:hover {
+    background-color: rgba(15, 92, 82, 0.07);
+    color: #093b35;
+  }
+
+  .tti-workout-action:hover {
+    border-color: rgba(15, 92, 82, 0.35);
+    background-color: rgba(15, 92, 82, 0.06);
+    color: #093b35;
+  }
+
+  .tti-workout-select:hover {
+    border-color: rgba(15, 92, 82, 0.45);
+  }
+
+  .tti-workout-metadata-summary:hover {
+    color: #171917;
+  }
+}
+
+/* Stack metadata key above value when narrow while keeping table semantics intact. */
+@container workout-detail (width < 17.5rem) {
+  .tti-workout-detail .tti-workout-metadata-table,
+  .tti-workout-detail .tti-workout-metadata-table > tbody,
+  .tti-workout-detail .tti-workout-metadata-table > tbody > tr,
+  .tti-workout-detail .tti-workout-metadata-table > tbody > tr > th,
+  .tti-workout-detail .tti-workout-metadata-table > tbody > tr > td {
+    display: block;
+    width: auto;
+  }
+
+  .tti-workout-detail .tti-workout-metadata-table > tbody > tr + tr {
+    border-top: 1px solid rgba(23, 25, 23, 0.08);
+  }
+
+  .tti-workout-detail .tti-workout-metadata-table > tbody > tr > th {
+    padding: 0.4375rem 0.625rem 0.1875rem;
+  }
+
+  .tti-workout-detail .tti-workout-metadata-table > tbody > tr > td {
+    padding: 0.1875rem 0.625rem 0.5rem;
+  }
+}

@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.llm.hosted_http import HOSTED_URL_ERROR, safe_hosted_url
 from app.llm.semantic_candidates import normalize_question
 
 CACHE_MAX_ENTRIES = 200
@@ -47,10 +48,74 @@ DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
 _PROVIDER_TYPES = frozenset({"local", "groq"})
 _PROVIDER_MODES = frozenset({"local_only", "remote_planning", "remote_planning_and_narration"})
+_PROVIDER_CONFIG_KEYS = frozenset(
+    {
+        "provider",
+        "mode",
+        "model",
+        "base_url",
+        "groq_model",
+        "groq_base_url",
+        "litert_model",
+        "litert_base_url",
+    }
+)
+
+
+def _validated_hosted_update(value: object) -> str:
+    """Validate an incoming hosted URL without trimming edge control chars first."""
+    if not isinstance(value, str):
+        raise ValueError(HOSTED_URL_ERROR)
+    if not value.strip(" "):
+        return ""
+    cleaned = safe_hosted_url(value)
+    if not cleaned:
+        raise ValueError(HOSTED_URL_ERROR)
+    return cleaned
+
+
+def _merge_provider_config(
+    stored: Mapping[str, object], defaults: Mapping[str, str]
+) -> dict[str, str]:
+    """Merge a persisted provider row over env defaults with hosted URL sanitization."""
+    merged: dict[str, str] = dict(defaults)
+    for key in _PROVIDER_CONFIG_KEYS - {"groq_base_url", "base_url"}:
+        value = stored.get(key)
+        if isinstance(value, str) and value.strip():
+            merged[key] = value.strip()
+    if merged.get("provider") not in _PROVIDER_TYPES:
+        merged["provider"] = defaults["provider"]
+    if merged.get("mode") not in _PROVIDER_MODES:
+        merged["mode"] = defaults["mode"]
+    model_val = stored.get("model")
+    if not isinstance(model_val, str) or not model_val.strip():
+        merged["model"] = (
+            merged["litert_model"] if merged["provider"] == "local" else merged["groq_model"]
+        )
+    # Presence matters. Empty or malformed saved destinations block hosted use.
+    if "groq_base_url" in stored:
+        merged["groq_base_url"] = safe_hosted_url(stored["groq_base_url"])
+    if merged["provider"] == "groq":
+        merged["base_url"] = (
+            safe_hosted_url(stored["base_url"]) if "base_url" in stored else merged["groq_base_url"]
+        )
+        # The editor resubmits groq_base_url. Never fill it with an alternate
+        # when the active address is invalid or the only saved address.
+        if not merged["base_url"] or "groq_base_url" not in stored:
+            merged["groq_base_url"] = merged["base_url"]
+    else:
+        base_val = stored.get("base_url")
+        if isinstance(base_val, str) and base_val.strip():
+            merged["base_url"] = base_val.strip()
+        else:
+            merged["base_url"] = merged["litert_base_url"]
+    return merged
 
 
 def _provider_defaults() -> dict[str, str]:
-    """Return the first-run provider config derived from env vars."""
+    """Return the first-run provider config from process env and allowlisted dotenv defaults."""
+    from app.llm.client import get_base_url, get_litert_base_url, get_litert_model, get_model
+
     provider = (
         os.environ.get("TTI_PROVIDER", os.environ.get("TTI_LLM_PROVIDER", "")).strip().lower()
     )
@@ -59,23 +124,10 @@ def _provider_defaults() -> dict[str, str]:
     mode = os.environ.get("TTI_PROVIDER_MODE", "local_only").strip().lower()
     if mode not in _PROVIDER_MODES:
         mode = "local_only"
-    groq_model = (
-        os.environ.get("LLM_MODEL", os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL)).strip()
-        or DEFAULT_GROQ_MODEL
-    )
-    litert_model = (
-        os.environ.get("LITERT_MODEL", DEFAULT_LITERT_MODEL).strip() or DEFAULT_LITERT_MODEL
-    )
-    groq_base_url = (
-        os.environ.get(
-            "LLM_BASE_URL", os.environ.get("GROQ_BASE_URL", DEFAULT_GROQ_BASE_URL)
-        ).strip()
-        or DEFAULT_GROQ_BASE_URL
-    )
-    litert_base_url = (
-        os.environ.get("LITERT_BASE_URL", DEFAULT_LITERT_BASE_URL).strip()
-        or DEFAULT_LITERT_BASE_URL
-    )
+    groq_model = get_model()
+    litert_model = get_litert_model()
+    groq_base_url = get_base_url()
+    litert_base_url = get_litert_base_url()
     if provider == "local":
         model = litert_model
         base_url = litert_base_url
@@ -114,9 +166,111 @@ def _execute_migration_sql(conn: sqlite3.Connection, script: str) -> None:
             conn.execute(statement)
 
 
+@contextmanager
+def open_state_connection(path: Path) -> Generator[sqlite3.Connection, None, None]:
+    """Yield an owned app-state connection; commit on success and always close."""
+    conn = sqlite3.connect(path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
+    try:
+        conn.row_factory = sqlite3.Row
+        # WAL allows concurrent readers with a single writer; busy_timeout turns
+        # transient writer contention into a bounded wait instead of a failure.
+        # journal_mode is persistent per database; these pragmas are safe to
+        # issue on every connection.
+        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
     """Return whether a SQLite table already contains one column."""
     return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+# Match known answer fields only. A recursive walk would expose route coordinates,
+# identifiers, and other internal fields from saved chat envelopes.
+_WORKOUT_FIELDS = (
+    "activity_type",
+    "date",
+    "duration_minutes",
+    "avg_heart_rate",
+    "distance_meters",
+    "energy_burned_kj",
+)
+_ANSWER_FIELDS: dict[str, tuple[str, ...]] = {
+    "workout_card": (*_WORKOUT_FIELDS, "max_heart_rate", "elevation_ascent_meters"),
+    "recent_workouts": ("title", "start_date", "end_date"),
+    "ranked_list": ("title",),
+    "trend_chart": ("title", "metric_label", "metric_unit"),
+    "period_summary": ("title", "period_start", "period_end"),
+    "comparison": ("title", "this_period_label", "last_period_label"),
+    "step_total": ("title", "start_date", "end_date", "total_steps"),
+    "metric_average": ("start_date", "end_date", "mean", "total_steps"),
+    "fallback": ("text", "message"),
+    "": ("title", "text", "message"),
+}
+_ANSWER_ROWS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "recent_workouts": ("workouts", _WORKOUT_FIELDS),
+    "ranked_list": ("rows", ("label", "unit", "secondary_unit", "value", "secondary_value")),
+    "trend_chart": ("series", ("bucket", "value")),
+    "period_summary": ("metrics", ("label", "unit", "value")),
+    "comparison": ("metrics", ("label", "unit", "this_value", "last_value", "delta")),
+    "fallback": ("table", ("key", "value")),
+}
+# Keep the stored spelling of decimals and exponents for literal substring search.
+_ANSWER_DECODER = json.JSONDecoder(parse_float=str)
+
+
+def _matches_field(value: object, needle: str) -> bool:
+    if isinstance(value, str):
+        return needle in value.casefold()
+    return type(value) is int and needle in str(value)
+
+
+def _response_matches(raw: object, needle: str) -> bool:
+    """Search decoded answer values without treating serialized JSON as a match."""
+    if not isinstance(raw, str) or not raw:
+        return False
+    # Most results can be ruled out without decoding. Escapes may hide a match
+    # (for example a Unicode escape or a quoted phrase), so always decode those.
+    if "\\" not in raw and needle not in raw.casefold():
+        return False
+    try:
+        payload = _ANSWER_DECODER.decode(raw)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if _matches_field(payload.get("narrative"), needle):
+        return True
+    template = payload.get("template_id", "")
+    if not isinstance(template, str):
+        return False
+    # Older results without a template used a top-level text field.
+    if not template and _matches_field(payload.get("text"), needle):
+        return True
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return False
+    for field in _ANSWER_FIELDS.get(template, ()):
+        if _matches_field(data.get(field), needle):
+            return True
+    row_spec = _ANSWER_ROWS.get(template)
+    if row_spec is None:
+        return False
+    row_key, fields = row_spec
+    rows = data.get(row_key)
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if isinstance(row, dict):
+            for field in fields:
+                if _matches_field(row.get(field), needle):
+                    return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -176,20 +330,8 @@ class AppStateRepository:
             # accessors share it but must never close it.
             yield conn
             return
-        conn = sqlite3.connect(self.path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
-        conn.row_factory = sqlite3.Row
-        # WAL allows concurrent readers with a single writer; busy_timeout turns
-        # transient writer contention into a bounded wait instead of a failure.
-        # journal_mode is a persistent per-database setting; both pragmas are
-        # safe to issue on every connection.
-        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+        with open_state_connection(self.path) as owned:
+            yield owned
 
     @contextmanager
     def session(self) -> Generator[sqlite3.Connection, None, None]:
@@ -559,32 +701,87 @@ class AppStateRepository:
         return [dict(row) for row in rows]
 
     def conversation_plan_turns(
-        self, conversation_id: str, conn: sqlite3.Connection | None = None
+        self,
+        conversation_id: str,
+        dataset_version_id: str,
+        *,
+        parent_turn_id: str | None = None,
+        include_failed: bool = False,
+        conn: sqlite3.Connection | None = None,
     ) -> list[dict[str, object]]:
-        """Return only completed turn fields needed for follow-up planning."""
+        """Return only completed non-fallback turn fields needed for follow-up planning.
+
+        With ``include_failed`` and no selected parent, the same read also returns
+        completed fallback turns that saved a plan, each with its ``cache_outcome``,
+        so an unselected edit can tell when it would skip a failed request.
+        """
         self._ensure_ready()
+        if include_failed and parent_turn_id is None:
+            query = """
+                SELECT t.id, t.question, t.canonical_plan_json, t.cache_outcome
+                FROM turns t
+                JOIN conversations c ON c.id = t.conversation_id
+                WHERE t.conversation_id = ?
+                  AND c.dataset_version_id = ?
+                  AND t.state = 'completed'
+                  AND t.canonical_plan_json IS NOT NULL
+            """
+        else:
+            query = """
+                SELECT t.id, t.question, t.canonical_plan_json
+                FROM turns t
+                JOIN conversations c ON c.id = t.conversation_id
+                WHERE t.conversation_id = ?
+                  AND c.dataset_version_id = ?
+                  AND t.state = 'completed'
+                  AND t.cache_outcome != 'fallback'
+                  AND t.canonical_plan_json IS NOT NULL
+            """
+        params = (conversation_id, dataset_version_id)
         with self._connection(conn) as connection:
-            rows = connection.execute(
-                "SELECT id, question, canonical_plan_json, created_at "
-                "FROM turns WHERE conversation_id = ? AND state = 'completed' "
-                "ORDER BY ordinal",
-                (conversation_id,),
-            ).fetchall()
+            if parent_turn_id is not None:
+                rows = connection.execute(
+                    query + " AND t.id = ?", (*params, parent_turn_id)
+                ).fetchall()
+            else:
+                rows = connection.execute(query + " ORDER BY t.ordinal", params).fetchall()
         return [dict(row) for row in rows]
 
-    def list_conversations(self, search: str = "") -> list[dict[str, object]]:
-        """List non-archived local conversation metadata."""
+    def list_conversations(
+        self, search: str = "", archived: bool = False
+    ) -> list[dict[str, object]]:
+        """List local conversation metadata filtered by archive state and local literal search."""
         self._ensure_ready()
-        pattern = f"%{search.strip()}%"
+        needle = search.strip().casefold()
         with self._connection() as conn:
-            rows = conn.execute(
-                "SELECT c.* FROM conversations c WHERE c.archived = 0 AND (c.title LIKE ? "
-                "OR EXISTS (SELECT 1 FROM turns t WHERE t.conversation_id = c.id "
-                "AND (t.question LIKE ? OR t.response_json LIKE ? "
-                "OR t.canonical_plan_json LIKE ?))) "
-                "ORDER BY updated_at DESC",
-                (pattern, pattern, pattern, pattern),
-            ).fetchall()
+            if not needle:
+                rows = conn.execute(
+                    "SELECT * FROM conversations WHERE archived = ? ORDER BY updated_at DESC",
+                    (int(archived),),
+                ).fetchall()
+            else:
+                # These functions and their search term live only on this request's connection.
+                def matches_text(value: object) -> bool:
+                    return _matches_field(value, needle)
+
+                def matches_answer(raw: object) -> bool:
+                    return _response_matches(raw, needle)
+
+                conn.create_function("matches_text", 1, matches_text, deterministic=True)
+                conn.create_function("matches_answer", 1, matches_answer, deterministic=True)
+                rows = conn.execute(
+                    """
+                    SELECT c.* FROM conversations c
+                    WHERE c.archived = ? AND (
+                        matches_text(c.title) OR EXISTS (
+                            SELECT 1 FROM turns t WHERE t.conversation_id = c.id
+                            AND (matches_text(t.question) OR matches_answer(t.response_json))
+                        )
+                    )
+                    ORDER BY c.updated_at DESC
+                    """,
+                    (int(archived),),
+                ).fetchall()
         return [dict(row) for row in rows]
 
     def add_completed_turn(
@@ -772,6 +969,16 @@ class AppStateRepository:
             ).rowcount
         return changed == 1
 
+    def restore_conversation(self, conversation_id: str) -> bool:
+        """Restore one local conversation while preserving turns and timestamps."""
+        self._ensure_ready()
+        with self._connection() as conn:
+            changed = conn.execute(
+                "UPDATE conversations SET archived = 0 WHERE id = ?",
+                (conversation_id,),
+            ).rowcount
+        return changed == 1
+
     def delete_conversation(self, conversation_id: str) -> bool:
         """Delete local history only; never delete cache entries or health data."""
         self._ensure_ready()
@@ -956,6 +1163,18 @@ class AppStateRepository:
     # Provider config (GH-42): persisted runtime provider selection
     # ------------------------------------------------------------------
 
+    def _read_raw_provider_config(self, conn: sqlite3.Connection) -> dict[str, object]:
+        row = conn.execute("SELECT value FROM app_state WHERE key = 'provider_config'").fetchone()
+        if row is None:
+            return {}
+        try:
+            loaded = json.loads(str(row["value"]))
+        except (ValueError, RecursionError):
+            loaded = None
+        # An unreadable selection is different from a first run. A blank
+        # hosted address requires explicit repair before any hosted request.
+        return loaded if isinstance(loaded, dict) else {"groq_base_url": ""}
+
     def get_provider_config(self, conn: sqlite3.Connection | None = None) -> dict[str, str]:
         """Return the persisted provider config merged over env defaults.
 
@@ -966,48 +1185,9 @@ class AppStateRepository:
         litert_model, litert_base_url``.
         """
         self._ensure_ready()
-        stored: dict[str, object] = {}
         with self._connection(conn) as connection:
-            row = connection.execute(
-                "SELECT value FROM app_state WHERE key = 'provider_config'"
-            ).fetchone()
-            if row is not None:
-                try:
-                    loaded = json.loads(str(row["value"]))
-                    if isinstance(loaded, dict):
-                        stored = loaded
-                except (json.JSONDecodeError, ValueError):
-                    stored = {}
-        defaults = _provider_defaults()
-        merged: dict[str, str] = {**defaults}
-        for key, value in stored.items():
-            if isinstance(value, str) and value.strip():
-                merged[str(key)] = value.strip()
-            elif isinstance(value, str):
-                merged[str(key)] = value
-        # Validate provider / mode.
-        if merged.get("provider") not in _PROVIDER_TYPES:
-            merged["provider"] = defaults["provider"]
-        if merged.get("mode") not in _PROVIDER_MODES:
-            merged["mode"] = defaults["mode"]
-        # Backfill per-provider fields that may be missing on first save.
-        for field in ("groq_model", "groq_base_url", "litert_model", "litert_base_url"):
-            if not merged.get(field):
-                merged[field] = defaults[field]
-        # Derive effective model/base_url when the persisted row did not set them.
-        model_val = stored.get("model")
-        if "model" not in stored or not isinstance(model_val, str) or not model_val.strip():
-            merged["model"] = (
-                merged["litert_model"] if merged["provider"] == "local" else merged["groq_model"]
-            )
-        base_val = stored.get("base_url")
-        if "base_url" not in stored or not isinstance(base_val, str) or not base_val.strip():
-            merged["base_url"] = (
-                merged["litert_base_url"]
-                if merged["provider"] == "local"
-                else merged["groq_base_url"]
-            )
-        return merged
+            stored = self._read_raw_provider_config(connection)
+        return _merge_provider_config(stored, _provider_defaults())
 
     def set_provider_config(
         self,
@@ -1020,83 +1200,80 @@ class AppStateRepository:
         litert_model, litert_base_url`` are accepted; unknown keys are ignored.
         Empty strings clear the override so the env default returns.
         """
-        allowed = {
-            "provider",
-            "mode",
-            "model",
-            "base_url",
-            "groq_model",
-            "groq_base_url",
-            "litert_model",
-            "litert_base_url",
-        }
-        # Normalise incoming values.
+        # Normalise incoming values, validating groq_base_url even when inactive.
         cleaned: dict[str, str] = {}
-        for key in allowed:
-            if key not in updates:
+        for key in _PROVIDER_CONFIG_KEYS:
+            if key not in updates or key == "base_url":
                 continue
             value = updates[key]
-            if not isinstance(value, str):
+            if key == "groq_base_url":
+                if value is not None:
+                    cleaned[key] = _validated_hosted_update(value)
                 continue
-            cleaned[key] = value.strip()
+            if isinstance(value, str):
+                cleaned[key] = value.strip()
         if "provider" in cleaned and cleaned["provider"] not in _PROVIDER_TYPES:
             raise ValueError(f"Unknown provider: {cleaned['provider']}")
         if "mode" in cleaned and cleaned["mode"] not in _PROVIDER_MODES:
             raise ValueError(f"Unknown provider mode: {cleaned['mode']}")
-        # Start from current merged config, apply cleaned overrides.
+
         current = self.get_provider_config(conn=conn)
-        next_config = dict(current)
-        for key, value in cleaned.items():
-            if value == "":
-                # Empty string clears the persisted override; env default will return on next get.
-                # We delete the key from the persisted row, not from the effective config.
-                continue
-            next_config[key] = value
-        # If provider switches without explicit model/base_url, derive effective ones
-        # from the per-provider fields so the stored effective fields stay consistent.
-        if "provider" in cleaned:
-            if "model" not in cleaned:
-                next_config["model"] = (
-                    next_config["litert_model"]
-                    if next_config["provider"] == "local"
-                    else next_config["groq_model"]
-                )
-            if "base_url" not in cleaned:
-                next_config["base_url"] = (
-                    next_config["litert_base_url"]
-                    if next_config["provider"] == "local"
-                    else next_config["groq_base_url"]
-                )
-        # Persist only touched keys (plus derived effective model/base_url).
-        # Read the raw stored row to avoid dropping unrelated defaults.
+        target_provider = cleaned.get("provider", current["provider"])
+        provider_changed = target_provider != current["provider"]
+        if "base_url" in updates and updates["base_url"] is not None:
+            raw_base_url = updates["base_url"]
+            if target_provider == "groq":
+                cleaned["base_url"] = _validated_hosted_update(raw_base_url)
+            elif isinstance(raw_base_url, str):
+                cleaned["base_url"] = raw_base_url.strip()
+
         self._ensure_ready()
         with self._connection(conn) as connection:
-            row = connection.execute(
-                "SELECT value FROM app_state WHERE key = 'provider_config'"
-            ).fetchone()
-            if row is not None:
-                try:
-                    raw = json.loads(str(row["value"]))
-                    if not isinstance(raw, dict):
-                        raw = {}
-                except (json.JSONDecodeError, ValueError):
-                    raw = {}
-            else:
-                raw = {}
-            # Apply cleaned overrides to the raw persisted dict; empty clears.
-            raw_cleaned: dict[str, str] = {}
-            for key, value in raw.items():
-                if key in allowed and isinstance(value, str):
-                    raw_cleaned[str(key)] = value
+            raw = self._read_raw_provider_config(connection)
+            defaults = _provider_defaults()
+            raw_cleaned: dict[str, str] = {
+                str(key): value
+                for key, value in raw.items()
+                if key in _PROVIDER_CONFIG_KEYS and isinstance(value, str)
+            }
+            # Scrub invalid/non-string legacy hosted URLs and preserve an active-only
+            # legacy hosted target in groq_base_url before switching away from groq.
+            has_hosted_override = current["provider"] == "groq" and "base_url" in raw
+            if "groq_base_url" in raw or (has_hosted_override and target_provider == "local"):
+                raw_cleaned["groq_base_url"] = current["groq_base_url"]
+            if has_hosted_override:
+                raw_cleaned["base_url"] = current["base_url"]
+
             for key, value in cleaned.items():
                 if value == "":
                     raw_cleaned.pop(key, None)
                 else:
                     raw_cleaned[key] = value
-            # When provider changed, persist derived effective fields so get() is stable.
-            if "provider" in cleaned:
+
+            if "provider" in cleaned and "model" not in cleaned:
+                raw_cleaned.pop("model", None)
+            if "base_url" not in cleaned and (
+                (target_provider == "local" and "provider" in cleaned)
+                or (target_provider == "groq" and (provider_changed or "groq_base_url" in cleaned))
+            ):
+                raw_cleaned.pop("base_url", None)
+
+            next_config = _merge_provider_config(raw_cleaned, defaults)
+            if target_provider == "groq" and not next_config["base_url"]:
+                raise ValueError(HOSTED_URL_ERROR)
+
+            if "provider" in cleaned and cleaned.get("model") != "":
                 raw_cleaned["model"] = next_config["model"]
+            base_cleared = cleaned.get("base_url") == "" or (
+                target_provider == "groq"
+                and "base_url" not in cleaned
+                and cleaned.get("groq_base_url") == ""
+            )
+            if not base_cleared and (
+                "provider" in cleaned or (target_provider == "groq" and "groq_base_url" in cleaned)
+            ):
                 raw_cleaned["base_url"] = next_config["base_url"]
+
             connection.execute(
                 "INSERT INTO app_state(key, value) VALUES ('provider_config', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

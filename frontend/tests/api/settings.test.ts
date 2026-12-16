@@ -1,7 +1,8 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { clearScope, fetchSettings } from '@/api/settings'
+import { clearScope, fetchChatSettings, fetchSettings } from '@/api/settings'
 import type { Settings } from '@/api/settings'
+import { localProvider } from '../fixtures'
 
 const server = setupServer()
 beforeAll(() => server.listen())
@@ -24,11 +25,7 @@ const SETTINGS: Settings = {
     activated_at: '2026-08-05T10:00:00+00:00',
     status: 'active',
   },
-  provider: {
-    mode: 'local_only',
-    model: null,
-    egress_categories: [],
-  },
+  provider: localProvider,
   storage: {
     app_state_bytes: 8192,
     health_db_bytes: 4096,
@@ -53,6 +50,20 @@ describe('settings API', () => {
   it('fetches the settings summary', async () => {
     server.use(http.get('/api/settings', () => HttpResponse.json(SETTINGS)))
     await expect(fetchSettings()).resolves.toEqual(SETTINGS)
+  })
+
+  it('requests the lightweight projection for chat without changing the Settings view', async () => {
+    const seen: string[] = []
+    server.use(
+      http.get('/api/settings', ({ request }) => {
+        const { search } = new URL(request.url)
+        seen.push(search)
+        return HttpResponse.json(SETTINGS)
+      }),
+    )
+    await fetchChatSettings()
+    await fetchSettings()
+    expect(seen).toEqual(['?view=chat', ''])
   })
 
   it('sends an explicit scoped confirmation to clear a scope', async () => {

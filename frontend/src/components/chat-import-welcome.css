@@ -1,0 +1,15 @@
+@container chat-main (min-width: 30rem) {
+  .tti-import-welcome-header {
+    padding: 1.25rem 1.5rem;
+  }
+
+  .tti-import-welcome-body {
+    padding: 1.25rem 1.5rem 1.5rem;
+  }
+
+  .tti-import-welcome-cta {
+    width: auto;
+    align-self: flex-start;
+    padding-inline: 1.25rem;
+  }
+}

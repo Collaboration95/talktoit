@@ -7,6 +7,7 @@ Covers ISO bucketing, trend-series generation, and period-comparison helpers.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from math import isfinite
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -68,6 +69,12 @@ def utc_day_start(day: date, tz: str = DEFAULT_TZ) -> datetime:
     """
     zone = ZoneInfo(tz)
     return datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(UTC).replace(tzinfo=None)
+
+
+# A Singapore day needs representable UTC midnights on both sides. The
+# earliest local midnight underflows in UTC and date.max has no next day.
+QUERYABLE_UTC_START = utc_day_start(date.min + timedelta(days=1))
+QUERYABLE_UTC_END = utc_day_start(date.max)
 
 
 def utc_day_end(day: date, tz: str = DEFAULT_TZ) -> datetime:
@@ -183,6 +190,9 @@ def generate_buckets(start: date, end: date, granularity: Granularity) -> list[s
 
     Returns:
         Ordered list of unique bucket-label strings covering the full range.
+
+    Each loop stops once its current bucket contains ``end``, so the last
+    calendar week or month never needs a following day past ``date.max``.
     """
     buckets: list[str] = []
     seen: set[str] = set()
@@ -194,6 +204,8 @@ def generate_buckets(start: date, end: date, granularity: Granularity) -> list[s
             if key not in seen:
                 buckets.append(key)
                 seen.add(key)
+            if current == end:
+                break
             current += timedelta(days=1)
 
     elif granularity == "week":
@@ -204,6 +216,8 @@ def generate_buckets(start: date, end: date, granularity: Granularity) -> list[s
             if key not in seen:
                 buckets.append(key)
                 seen.add(key)
+            if (end - current).days < 7:
+                break
             # Advance to next Monday (always +7 from the current week_start)
             current = week_start(current) + timedelta(weeks=1)
 
@@ -215,6 +229,8 @@ def generate_buckets(start: date, end: date, granularity: Granularity) -> list[s
             if key not in seen:
                 buckets.append(key)
                 seen.add(key)
+            if (current.year, current.month) == (end.year, end.month):
+                break
             # Advance to 1st of next month
             if current.month == 12:
                 current = current.replace(year=current.year + 1, month=1)
@@ -266,26 +282,31 @@ def compute_delta(
 
 
 def minutes_from_duration(duration: float | None, unit: str | None) -> float | None:
-    """Convert a duration value to minutes.
+    """Convert a non-negative finite duration value to minutes.
 
     Apple Health exports commonly use ``min`` or ``hr``. Seconds are accepted
-    explicitly; unknown units return ``None`` so callers do not silently label
-    an unsupported value as minutes.
+    explicitly; padded unit strings are trimmed. Negative, non-finite,
+    overflowing, or unknown-unit values return ``None`` so callers do not
+    silently treat invalid readings as minutes.
 
     Args:
         duration: The numeric duration value, or ``None``.
-        unit: The unit string (``"min"`` or ``"hr"``), or ``None``.
+        unit: The unit string (``"min"``, ``"hr"``, or ``"sec"``), or ``None``.
 
     Returns:
-        Duration in minutes, or ``None`` if ``duration`` is ``None``.
+        Non-negative finite duration in minutes, or ``None`` if unavailable or invalid.
     """
-    if duration is None:
+    if duration is None or not isfinite(duration) or duration < 0:
         return None
     normalized = unit.strip().casefold() if unit else ""
     if normalized in {"hr", "hour", "hours"}:
-        return duration * 60.0
-    if normalized in {"sec", "second", "seconds", "s"}:
-        return duration / 60.0
-    if normalized in {"min", "minute", "minutes"}:
-        return duration
-    return None
+        minutes = duration * 60.0
+    elif normalized in {"sec", "second", "seconds", "s"}:
+        minutes = duration / 60.0
+    elif normalized in {"min", "minute", "minutes"}:
+        minutes = float(duration)
+    else:
+        return None
+    if not isfinite(minutes):
+        return None
+    return minutes + 0.0

@@ -9,8 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from app.models.templates import (
     ComparisonData,
     FallbackData,
+    MetricAverageData,
     PeriodSummaryData,
     RankedListData,
+    RecentWorkoutsData,
+    StepTotalData,
     TrendChartData,
     WorkoutCardData,
 )
@@ -21,9 +24,12 @@ from app.models.templates import (
 _TEMPLATE_MODELS: dict[str, type[BaseModel]] = {
     "workout_card": WorkoutCardData,
     "ranked_list": RankedListData,
+    "recent_workouts": RecentWorkoutsData,
     "trend_chart": TrendChartData,
     "period_summary": PeriodSummaryData,
     "comparison": ComparisonData,
+    "step_total": StepTotalData,
+    "metric_average": MetricAverageData,
     "fallback": FallbackData,
 }
 
@@ -38,6 +44,22 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
     parent_turn_id: str | None = Field(default=None, min_length=1, max_length=128)
     cache_mode: Literal["default", "fresh"] = "default"
+
+
+type FollowupSuggestion = Literal[
+    "Compare to previous period",
+    "By day",
+    "By week",
+    "By month",
+    "Only runs",
+    "Only rides",
+    "Only strength workouts",
+]
+
+
+def _is_none(value: object) -> bool:
+    """Return whether an optional metadata field is unset."""
+    return value is None
 
 
 class ResponseMetadata(BaseModel):
@@ -59,6 +81,8 @@ class ResponseMetadata(BaseModel):
     coverage_end: str | None = None
     generated_at: str | None = None
     turn_id: str | None = None
+    resolved_parent_turn_id: str | None = Field(default=None, exclude_if=_is_none)
+    followup_suggestions: list[FollowupSuggestion] = Field(default_factory=list, max_length=3)
 
 
 class ChatResponse(BaseModel):

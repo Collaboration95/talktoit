@@ -12,21 +12,29 @@ import asyncio
 # FastAPI dependency defaults are intentional for route injection.
 # ruff: noqa: B008
 import logging
+import threading
+from collections.abc import Mapping
 from typing import Literal
 
 import duckdb
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ModelWrapValidatorHandler, ValidationError, model_validator
 
 from app.analytics.metric_catalog import METRIC_CATALOG
 from app.api.deps import get_app_state_repository, get_diagnostics_repository
+from app.db.async_worker import db_worker_endpoint, run_db_worker
 from app.db.connection import (
     DatasetSnapshot,
     dataset_snapshot,
     delete_health_database,
 )
+from app.db.dashboard_cache import clear_dashboard_cache, resolve_global_capabilities
 from app.db.dataset_lifecycle import DatasetBusyError, DatasetRecoveryError
 from app.db.migrate import table_has_column
+from app.llm.client import GROQ_API_KEY_ERROR, hosted_missing_api_key
+from app.llm.hosted_http import HOSTED_URL_ERROR, safe_hosted_url
+from app.llm.local_http import LOOPBACK_URL_ERROR
+from app.llm.provider_gateway import is_loopback_url, local_target
 from app.state.app_state import AppStateRepository
 from app.state.diagnostics import DiagnosticsRepository
 
@@ -49,12 +57,19 @@ _EGRESS_CATEGORIES: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# set_provider_config reads, updates and rereads via separate SQLite connections.
+# Serialize that sequence in the worker so simultaneous saves cannot interleave.
+_PROVIDER_CONFIG_WRITE_LOCK = threading.Lock()
+
 
 class ScopedClearRequest(BaseModel):
     """Explicit confirmation that one named scope may be cleared."""
 
     confirm: Literal[True] = True
     scope: Literal["cache", "history", "diagnostics", "health"]
+
+
+_PROVIDER_PAYLOAD_ERROR = "Choose a provider ('local' or 'groq') and enter valid settings."
 
 
 class ProviderUpdateRequest(BaseModel):
@@ -75,6 +90,27 @@ class ProviderUpdateRequest(BaseModel):
     litert_model: str | None = None
     litert_base_url: str | None = None
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _reject_without_echoing_payload(
+        cls,
+        data: object,
+        handler: ModelWrapValidatorHandler[ProviderUpdateRequest],
+    ) -> ProviderUpdateRequest:
+        """Raise an actionable non-reflecting 422 before FastAPI echoes bad inputs."""
+        try:
+            return handler(data)
+        except ValidationError as exc:
+            fields = {err["loc"][0] for err in exc.errors(include_input=False) if err["loc"]}
+            provider = data.get("provider") if isinstance(data, Mapping) else None
+            if "groq_base_url" in fields or ("base_url" in fields and provider == "groq"):
+                detail = HOSTED_URL_ERROR
+            elif "litert_base_url" in fields or ("base_url" in fields and provider == "local"):
+                detail = LOOPBACK_URL_ERROR
+            else:
+                detail = _PROVIDER_PAYLOAD_ERROR
+            raise HTTPException(status_code=422, detail=detail) from None
+
 
 def _egress_categories(mode: ProviderMode) -> list[str]:
     return list(_EGRESS_CATEGORIES.get(mode, ()))
@@ -87,64 +123,84 @@ def _egress_for_config(config: dict[str, str]) -> list[str]:
     return _egress_categories(config.get("mode", "local_only"))  # type: ignore[arg-type]
 
 
-def _row_count(conn: duckdb.DuckDBPyConnection, sql: str, params: list[str] | None = None) -> int:
-    """Return a single scalar count from a static SQL statement."""
-    row = conn.execute(sql, params or []).fetchone()
-    return int(row[0]) if row else 0
-
-
-def _metric_states(snapshot: DatasetSnapshot) -> dict[str, str]:
-    """Classify catalog metrics as available/unavailable/out_of_range/malformed.
-
-    Never returns raw values; only availability classes and the standard
-    vocabulary the product uses to explain absent vs unsupported data.
-    """
+def _metric_quality(
+    snapshot: DatasetSnapshot,
+) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Read availability and local trend dates from the same dataset snapshot."""
     if snapshot.dataset is None:
-        return dict.fromkeys(METRIC_CATALOG, "unavailable")
+        return dict.fromkeys(METRIC_CATALOG, "unavailable"), {}
     conn = snapshot.connection
-    states: dict[str, str] = {}
     try:
-        # Match dashboard capability validity: numeric zero counts, category labels use text.
-        sql = (
-            "SELECT type, COUNT(*), COUNT(value), COUNT(text_value) FROM records GROUP BY type"
-            if table_has_column(conn, "records", "text_value")
-            else "SELECT type, COUNT(*), COUNT(value), 0 FROM records GROUP BY type"
+        facts = resolve_global_capabilities(
+            conn, snapshot.dataset.id, table_has_column(conn, "records", "text_value")
         )
-        record_counts = {
-            str(row[0]): (int(row[1]), int(row[2]), int(row[3]))
-            for row in conn.execute(sql).fetchall()
-        }
-        for metric_id, definition in METRIC_CATALOG.items():
-            if definition.availability_source == "records":
-                counts = [
-                    record_counts.get(apple_type, (0, 0, 0))
-                    for apple_type in definition.apple_types
-                ]
-                valid_index = 2 if definition.value_kind == "category" else 1
-                if any(count[valid_index] > 0 for count in counts):
-                    states[metric_id] = "available"
-                else:
-                    states[metric_id] = (
-                        "malformed" if any(count[0] > 0 for count in counts) else "out_of_range"
-                    )
-            elif definition.availability_source == "activity_summaries":
-                count = _row_count(conn, "SELECT COUNT(*) FROM activity_summaries")
-                states[metric_id] = "available" if count > 0 else "out_of_range"
-            else:  # workouts
-                count = _row_count(conn, "SELECT COUNT(*) FROM workouts")
-                states[metric_id] = "available" if count > 0 else "out_of_range"
     except duckdb.Error:
-        return dict.fromkeys(METRIC_CATALOG, "unavailable")
-    return states
+        return dict.fromkeys(METRIC_CATALOG, "unavailable"), {}
+    states: dict[str, str] = {}
+    for metric_id, definition in METRIC_CATALOG.items():
+        if definition.availability_source == "records":
+            values = [
+                facts.record_health[k] for k in definition.apple_types if k in facts.record_health
+            ]
+            kind = "text" if definition.value_kind == "category" else "numeric"
+            if any(value[kind] > 0 for value in values):
+                states[metric_id] = "available"
+            else:
+                states[metric_id] = "malformed" if values else "out_of_range"
+        else:
+            source = definition.availability_source
+            if facts.usable_counts[source] > 0:
+                states[metric_id] = "available"
+            else:
+                states[metric_id] = "malformed" if facts.counts[source] else "out_of_range"
+    return states, facts.metric_coverage
+
+
+def _safe_local_endpoint(url: str) -> str:
+    """Never echo a rejected URL from a legacy setting or environment override."""
+    return url if is_loopback_url(url) else ""
+
+
+def _active_groq_missing_api_key(config: Mapping[str, str]) -> bool:
+    """Return True iff the active saved config enables remote Groq calls without a usable key."""
+    if config.get("provider") != "groq":
+        return False
+    if config.get("mode") not in ("remote_planning", "remote_planning_and_narration"):
+        return False
+    base_url = safe_hosted_url(config.get("base_url", ""))
+    if not base_url:
+        return False
+    return hosted_missing_api_key(base_url)
+
+
+def _public_provider_fields(config: dict[str, str]) -> dict[str, object]:
+    """Return provider fields for API responses with invalid endpoints masked."""
+    provider = config.get("provider", "local")
+    base_url = config.get("base_url", "")
+    fields: dict[str, object] = {
+        "provider": provider,
+        "mode": config.get("mode", "local_only"),
+        "model": config.get("model"),
+        "base_url": (
+            _safe_local_endpoint(base_url) if provider == "local" else safe_hosted_url(base_url)
+        ),
+        "groq_model": config.get("groq_model"),
+        "groq_base_url": safe_hosted_url(config.get("groq_base_url", "")),
+        "litert_model": config.get("litert_model"),
+        "litert_base_url": _safe_local_endpoint(config.get("litert_base_url", "")),
+        "egress_categories": _egress_for_config(config),
+    }
+    if _active_groq_missing_api_key(config):
+        fields["hosted_api_key_missing"] = True
+    return fields
 
 
 def _local_readiness(config: dict[str, str]) -> dict[str, object]:
     """Project the same bounded, local-only readiness for both Settings endpoints."""
     from app.llm.litert import health, status
-    from app.llm.provider_gateway import is_loopback_url
 
     # Chat uses the effective saved fields, including environment defaults.
-    base_url = config.get("base_url", "")
+    base_url = _safe_local_endpoint(config.get("base_url", ""))
     model = config.get("model", "")
     local_status: dict[str, object] = {"running": False, "ownership": "none"}
     local_health: dict[str, object] = {
@@ -152,8 +208,8 @@ def _local_readiness(config: dict[str, str]) -> dict[str, object]:
         "endpoint_reachable": False,
         "model_available": False,
     }
-    if not is_loopback_url(base_url):
-        local_health["error"] = "Local provider requires a loopback LiteRT endpoint"
+    if not base_url:
+        local_health["error"] = LOOPBACK_URL_ERROR
     else:
         try:
             raw_status = status(base_url=base_url, model=model)
@@ -231,23 +287,14 @@ def _settings_for_snapshot(
     local = _local_readiness(config) if config.get("provider") == "local" else None
     litert_status = local["status"] if local else {}
     litert_health = local["health"] if local else None
-    mode: ProviderMode = config.get("mode", "local_only")  # type: ignore[assignment]
-    provider: ProviderType = config.get("provider", "local")  # type: ignore[assignment]
     storage_path = repo.path
     app_state_bytes = storage_path.stat().st_size if storage_path.exists() else 0
     cache = repo.cache_usage()
+    metric_states, _ = _metric_quality(snapshot)
     return {
         "dataset": active.public_dict() if active else None,
         "provider": {
-            "provider": provider,
-            "mode": mode,
-            "model": config.get("model"),
-            "base_url": config.get("base_url"),
-            "groq_model": config.get("groq_model"),
-            "groq_base_url": config.get("groq_base_url"),
-            "litert_model": config.get("litert_model"),
-            "litert_base_url": config.get("litert_base_url"),
-            "egress_categories": _egress_for_config(config),
+            **_public_provider_fields(config),
             "litert_status": litert_status,
             "litert_health": litert_health,
         },
@@ -268,26 +315,67 @@ def _settings_for_snapshot(
             "coverage_start": active.coverage_start if active else None,
             "coverage_end": active.coverage_end if active else None,
             "warnings": list(active.warnings) if active else [],
-            "metric_states": _metric_states(snapshot),
+            "metric_states": metric_states,
             "vocabulary": ["available", "unavailable", "out_of_range", "unsupported", "malformed"],
         },
     }
 
 
+def _chat_provider_fields(config: Mapping[str, str]) -> dict[str, object]:
+    """Return minimal chat-startup provider fields without leaking endpoints."""
+    provider = config["provider"]
+    fields: dict[str, object] = {"provider": provider, "mode": config["mode"]}
+    if provider == "groq" and not safe_hosted_url(config.get("base_url", "")):
+        fields["hosted_endpoint_blocked"] = True
+    return fields
+
+
+def _build_chat_settings(repo: AppStateRepository) -> dict[str, object]:
+    """Only the first-screen facts, without any model probes or storage inventory."""
+    config = repo.get_provider_config()
+    with dataset_snapshot() as snapshot:
+        active = snapshot.dataset
+        metric_states, metric_coverage = _metric_quality(snapshot)
+        return {
+            "dataset": (
+                {
+                    "id": active.id,
+                    "coverage_start": active.coverage_start,
+                    "coverage_end": active.coverage_end,
+                    "counts": {"workouts": active.counts.get("workouts", 0)},
+                }
+                if active
+                else None
+            ),
+            "provider": _chat_provider_fields(config),
+            "quality": {
+                "metric_states": metric_states,
+                "metric_coverage": {
+                    key: span
+                    for key, span in metric_coverage.items()
+                    if metric_states[key] == "available"
+                },
+            },
+        }
+
+
 @router.get("/settings")
 async def get_settings(
+    view: Literal["full", "chat"] = "full",
     repo: AppStateRepository = Depends(get_app_state_repository),
     diagnostics: DiagnosticsRepository = Depends(get_diagnostics_repository),
 ) -> dict[str, object]:
-    """Return settings without blocking the event loop on local probes/scans."""
+    """Return settings or the lightweight chat projection, off the event loop."""
     try:
+        if view == "chat":
+            return await asyncio.to_thread(_build_chat_settings, repo)
         return await asyncio.to_thread(_build_settings_payload, repo, diagnostics)
     except (DatasetBusyError, DatasetRecoveryError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.put("/settings/provider")
-async def update_provider(
+@db_worker_endpoint(router.put("/settings/provider"))
+def update_provider(
     payload: ProviderUpdateRequest, repo: AppStateRepository = Depends(get_app_state_repository)
 ) -> dict[str, object]:
     """Persist a provider selection; takes effect on the next chat request.
@@ -303,17 +391,27 @@ async def update_provider(
     if payload.model is not None:
         updates["model"] = payload.model.strip()
     if payload.base_url is not None:
-        updates["base_url"] = payload.base_url.strip()
+        if payload.provider == "local":
+            base_url = payload.base_url.strip()
+            if base_url and not is_loopback_url(base_url):
+                raise HTTPException(status_code=422, detail=LOOPBACK_URL_ERROR)
+            updates["base_url"] = base_url
+        else:
+            updates["base_url"] = payload.base_url
     if payload.groq_model is not None:
         updates["groq_model"] = payload.groq_model.strip()
     if payload.groq_base_url is not None:
-        updates["groq_base_url"] = payload.groq_base_url.strip()
+        updates["groq_base_url"] = payload.groq_base_url
     if payload.litert_model is not None:
         updates["litert_model"] = payload.litert_model.strip()
     if payload.litert_base_url is not None:
-        updates["litert_base_url"] = payload.litert_base_url.strip()
+        litert_base_url = payload.litert_base_url.strip()
+        if litert_base_url and not is_loopback_url(litert_base_url):
+            raise HTTPException(status_code=422, detail=LOOPBACK_URL_ERROR)
+        updates["litert_base_url"] = litert_base_url
     try:
-        config = repo.set_provider_config(updates)
+        with _PROVIDER_CONFIG_WRITE_LOCK:
+            config = repo.set_provider_config(updates)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
@@ -322,21 +420,11 @@ async def update_provider(
         get_gateway_for_config(config)
     except Exception:
         logger.debug("update_provider: gateway warmup failed", exc_info=True)
-    return {
-        "provider": config.get("provider"),
-        "mode": config.get("mode"),
-        "model": config.get("model"),
-        "base_url": config.get("base_url"),
-        "groq_model": config.get("groq_model"),
-        "groq_base_url": config.get("groq_base_url"),
-        "litert_model": config.get("litert_model"),
-        "litert_base_url": config.get("litert_base_url"),
-        "egress_categories": _egress_for_config(config),
-    }
+    return _public_provider_fields(config)
 
 
 @router.get("/settings/llm/health")
-async def llm_health(
+def llm_health(
     repo: AppStateRepository = Depends(get_app_state_repository),
 ) -> dict[str, object]:
     """Return the health of the currently selected LLM provider.
@@ -347,15 +435,22 @@ async def llm_health(
     """
     config = repo.get_provider_config()
     if config.get("provider") == "local":
-        return await asyncio.to_thread(_local_readiness, config)
-    return {
+        return _local_readiness(config)
+    base_url = safe_hosted_url(config.get("base_url", ""))
+    missing_api_key = _active_groq_missing_api_key(config)
+    payload: dict[str, object] = {
         "provider": "groq",
-        "model": config.get("groq_model"),
-        "base_url": config.get("groq_base_url"),
+        "model": config.get("model") or config.get("groq_model"),
+        "base_url": base_url,
         "mode": config.get("mode"),
         "egress_categories": _egress_for_config(config),
-        "ok": True,
+        "ok": bool(base_url) and not missing_api_key,
     }
+    if not base_url:
+        payload["error"] = HOSTED_URL_ERROR
+    elif missing_api_key:
+        payload["error"] = GROQ_API_KEY_ERROR
+    return payload
 
 
 @router.post("/settings/llm/start")
@@ -363,15 +458,18 @@ async def llm_start(
     repo: AppStateRepository = Depends(get_app_state_repository),
 ) -> dict[str, object]:
     """Start the local LiteRT server (pid-owned, detached)."""
+    config = await asyncio.to_thread(repo.get_provider_config)
+    target_base_url, target_model = local_target(config)
+    if not is_loopback_url(target_base_url):
+        raise HTTPException(status_code=422, detail=LOOPBACK_URL_ERROR)
     try:
         from app.llm.litert import start as litert_start
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"LiteRT not available: {exc}") from exc
-    config = repo.get_provider_config()
     result = await asyncio.to_thread(
         litert_start,
-        base_url=config.get("litert_base_url"),
-        model=config.get("litert_model"),
+        base_url=target_base_url,
+        model=target_model,
     )
     if result.get("error") and not result.get("running"):
         raise HTTPException(status_code=500, detail=str(result.get("error")))
@@ -395,7 +493,7 @@ async def clear_response_cache(
     """Delete the local response cache (history, views, health remain)."""
     if payload.scope != "cache":
         raise HTTPException(status_code=422, detail="Scope mismatch for cache clear.")
-    deleted = repo.clear_cache()
+    deleted = await run_db_worker(repo.clear_cache)
     return {"cleared": deleted, "scope": "cache"}
 
 
@@ -406,7 +504,7 @@ async def delete_conversation_history(
     """Delete all local conversation history (cache and health remain)."""
     if payload.scope != "history":
         raise HTTPException(status_code=422, detail="Scope mismatch for history clear.")
-    deleted = repo.delete_all_conversations()
+    deleted = await run_db_worker(repo.delete_all_conversations)
     return {"deleted": deleted, "scope": "history"}
 
 
@@ -418,7 +516,7 @@ async def clear_diagnostics_events(
     """Clear local diagnostics events only (cache, history, health remain)."""
     if payload.scope != "diagnostics":
         raise HTTPException(status_code=422, detail="Scope mismatch for diagnostics clear.")
-    deleted = diagnostics.clear()
+    deleted = await run_db_worker(diagnostics.clear)
     return {"cleared": deleted, "scope": "diagnostics"}
 
 
@@ -453,4 +551,9 @@ def _delete_health_and_deactivate(repo: AppStateRepository) -> int:
     absent. Filesystem failures are normalized to a runtime error the endpoint
     reports as a conflict rather than an internal failure.
     """
-    return delete_health_database(repo)
+    try:
+        return delete_health_database(repo)
+    finally:
+        # Clear even on conflict or caller cancellation: deactivation can precede
+        # a cleanup/busy error, and a still-live dataset harmlessly rewarms.
+        clear_dashboard_cache()

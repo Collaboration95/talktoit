@@ -3,7 +3,8 @@
 The app-state repositories run migrations once per repository instance, the
 chat path shares one session connection across a batch of accessors, and
 diagnostics stage into a request-scoped buffer flushed over one connection.
-These tests count ``sqlite3.connect`` calls to prove the budget.
+These tests count ``sqlite3.connect`` calls to prove the budget, and prove an
+owned connection closes before a setup, body or commit error propagates.
 """
 
 from __future__ import annotations
@@ -107,3 +108,66 @@ def test_diagnostics_buffer_is_request_scoped(tmp_path) -> None:
     second.flush()
     names = {event.name for event in repo.recent(category="chat")}
     assert names == {"one", "two"}
+
+
+# Each repository with a public accessor that migrates first, and its empty result.
+_APP = (AppStateRepository, AppStateRepository.get_active, None)
+_DIAG = (DiagnosticsRepository, DiagnosticsRepository.count, 0)
+
+
+def _assert_closed(conn: sqlite3.Connection) -> None:
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+
+
+@pytest.mark.parametrize(
+    ("repository", "read", "empty", "action", "target"),
+    [
+        pytest.param(*_APP, sqlite3.SQLITE_PRAGMA, "journal_mode", id="app-setup"),
+        pytest.param(*_DIAG, sqlite3.SQLITE_PRAGMA, "journal_mode", id="diag-setup"),
+        pytest.param(*_APP, sqlite3.SQLITE_TRANSACTION, "BEGIN", id="app-body"),
+        pytest.param(*_DIAG, sqlite3.SQLITE_CREATE_TABLE, "diagnostics_events", id="diag-body"),
+        pytest.param(*_APP, sqlite3.SQLITE_TRANSACTION, "COMMIT", id="app-commit"),
+    ],
+)
+def test_failed_owned_connection_closes_before_the_error_and_retries(
+    tmp_path, monkeypatch, repository, read, empty, action, target
+) -> None:
+    """A denied setup, body or commit statement closes the owned connection first."""
+    real_connect = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+    denied: list[str | None] = []
+
+    def deny_first(
+        code: int, name: str | None, _detail: str | None, _db: str | None, _trigger: str | None
+    ) -> int:
+        # Deny only the first matching statement so the retry can succeed.
+        if code == action and name == target and not denied:
+            denied.append(name)
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        opened.append(conn)  # Keep it alive: only the repository may close it.
+        conn.set_authorizer(deny_first)
+        return conn
+
+    monkeypatch.setattr("app.state.app_state.sqlite3.connect", connect)
+    repo = repository(tmp_path / "state.sqlite")
+    try:
+        with pytest.raises(sqlite3.DatabaseError) as failure:
+            read(repo)
+        assert failure.value.sqlite_errorname == "SQLITE_AUTH"
+        assert denied == [target]
+        assert len(opened) == 1
+        _assert_closed(opened[0])
+
+        # The same repository retries its migration on a fresh connection.
+        assert read(repo) == empty
+        assert len(opened) == 3
+        for conn in opened:
+            _assert_closed(conn)
+    finally:
+        for conn in opened:
+            conn.close()

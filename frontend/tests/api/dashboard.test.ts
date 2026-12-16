@@ -52,8 +52,8 @@ describe('fetchSummary', () => {
     server.use(http.get('/api/dashboard/summary', () => HttpResponse.json({ days: [SAMPLE_DAY] })))
     const result = await fetchSummary()
     expect(result).toHaveLength(1)
-    expect(result[0].date).toBe('2026-06-05')
-    expect(result[0].energy_kj).toBe(3200)
+    expect(result[0]?.date).toBe('2026-06-05')
+    expect(result[0]?.energy_kj).toBe(3200)
   })
 
   it('propagates a shared explicit date scope', async () => {
@@ -75,8 +75,8 @@ describe('fetchWorkouts', () => {
     )
     const result = await fetchWorkouts()
     expect(result.workouts).toHaveLength(1)
-    expect(result.workouts[0].activity_type).toBe('Running')
-    expect(result.workouts[0].avg_heart_rate).toBe(148)
+    expect(result.workouts[0]?.activity_type).toBe('Running')
+    expect(result.workouts[0]?.avg_heart_rate).toBe(148)
     expect(result.next_cursor).toBeUndefined()
   })
 })
@@ -87,7 +87,7 @@ describe('fetchTrend', () => {
     const result = await fetchTrend('steps', 'day')
     expect(result.metric_label).toBe('Steps')
     expect(result.series).toHaveLength(1)
-    expect(result.series[0].value).toBe(12100)
+    expect(result.series[0]?.value).toBe(12100)
   })
 
   it('returns trend response for heart', async () => {
@@ -122,8 +122,8 @@ describe('fetchCapabilities', () => {
     )
     const result = await fetchCapabilities()
     expect(result).toHaveLength(2)
-    expect(result[0].name).toBe('resting_hr')
-    expect(result[0].present).toBe(true)
+    expect(result[0]?.name).toBe('resting_hr')
+    expect(result[0]?.present).toBe(true)
   })
 
   it('propagates the shared date scope to catalog availability', async () => {

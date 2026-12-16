@@ -65,13 +65,14 @@ def write_old_intent(tmp_path):
 def broken_first_retry(lifecycle, repo, monkeypatch):
     loader = importlib.machinery.SourceFileLoader("legacy_queue", str(LEGACY))
     spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     loader.exec_module(module)
     # The queue code is identical at 5c and 5105. Bind its unchanged bytecode to
     # current record classes, avoiding Pydantic's cross-module type rejection.
     historical_queue = FunctionType(
-        module.DatasetLifecycle._queue_retirement.__code__, vars(lifecycle_module)
+        module.DatasetLifecycle._queue_retirement.__code__, lifecycle_module.__dict__
     )
     with monkeypatch.context() as patch:
         patch.setattr(DatasetLifecycle, "_queue_retirement", historical_queue)
@@ -105,7 +106,7 @@ def legacy_dataset(tmp_path, monkeypatch):
         ("TTI_INGEST_SHARDS", "shards"),
     ):
         monkeypatch.setenv(key, str(tmp_path / name))
-    sources = exports(tmp_path)
+    sources = exports(tmp_path, compact=True)
     _child(tmp_path, "import", sources[0])
     _child(tmp_path, "import", sources[1])
     lifecycle, repo = DatasetLifecycle(), AppStateRepository()
@@ -325,7 +326,9 @@ def test_empty_or_missing_completion_flushes_disqualification_before_dropping_in
         assert lifecycle.recover(repo) is None
         assert lifecycle.delete(repo, timeout=0) == 0
     assert not (lifecycle.root / "deletion.json").exists()
-    assert json.loads(queue_bytes(lifecycle))["generations"] == []
+    drained = queue_bytes(lifecycle)
+    assert drained is not None
+    assert json.loads(drained)["generations"] == []
     # Old poisoned proof must not become usable after the negative fence clears.
     directories[0].mkdir(exist_ok=True)
     for name, raw in saved.items():
@@ -356,6 +359,7 @@ def test_new_proven_intent_reuses_original_retirement_identity_after_replacement
         with pytest.raises(DatasetBusyError):
             lifecycle.delete(repo, timeout=0)
     proof = queue_bytes(lifecycle)
+    assert proof is not None
     candidate = json.loads(proof)["generations"][0]
     assert candidate["inode"] == original.st_ino != retained.stat().st_ino
     for _ in range(3):

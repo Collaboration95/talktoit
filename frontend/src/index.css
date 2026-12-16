@@ -1,3 +1,671 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --tti-canvas: #f6f6f4;
+  --tti-chrome-solid: #fcfcfa;
+  --tti-ink: #181a19;
+  --tti-ink-muted: #5b615e;
+  --tti-hairline: rgba(24, 26, 25, 0.09);
+  --tti-hover: rgba(24, 26, 25, 0.045);
+  --tti-active: rgba(24, 26, 25, 0.1);
+  --tti-accent: #0e5a50;
+  --tti-accent-active: rgba(14, 90, 80, 0.16);
+  --tti-demo-bg: #edf3f1;
+  --tti-demo-ink: #113b35;
+  --tti-demo-detail: #254f49;
+  --tti-demo-hairline: rgba(14, 90, 80, 0.14);
+  --tti-font-sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Segoe UI', system-ui,
+    sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: var(--tti-canvas);
+    color: var(--tti-ink);
+    font-family: var(--tti-font-sans);
+  }
+
+  body {
+    display: flex;
+    min-height: 100vh;
+    min-height: 100dvh;
+    flex-direction: column;
+    background-color: var(--tti-canvas);
+    color: var(--tti-ink);
+  }
+
+  #root {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+  }
+
+  :where(button, a, input, textarea, select, summary):focus-visible {
+    outline: 2px solid var(--tti-accent);
+    outline-offset: 3px;
+  }
+}
+
+html:has(dialog.workout-preview[open]) {
+  overflow: hidden;
+}
+
+/* Quiet synthetic demo notice injected before #root by scripts/demo.py. */
+.tti-demo-banner {
+  background-color: var(--tti-demo-bg);
+  color: var(--tti-demo-ink);
+  border-bottom: 1px solid var(--tti-demo-hairline);
+  font-family: var(--tti-font-sans);
+  font-size: 0.75rem;
+  line-height: 1rem;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: break-word;
+  padding: calc(0.25rem + env(safe-area-inset-top, 0px))
+    calc(0.75rem + env(safe-area-inset-right, 0px)) 0.25rem
+    calc(0.75rem + env(safe-area-inset-left, 0px));
+}
+
+.tti-demo-summary {
+  display: block;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+}
+
+.tti-demo-detail {
+  display: block;
+  color: var(--tti-demo-detail);
+  text-wrap: balance;
+}
+
+@media (min-width: 640px) {
+  .tti-demo-banner {
+    padding: calc(0.4375rem + env(safe-area-inset-top, 0px))
+      calc(1.5rem + env(safe-area-inset-right, 0px)) 0.4375rem
+      calc(1.5rem + env(safe-area-inset-left, 0px));
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+  }
+
+  .tti-demo-summary,
+  .tti-demo-detail {
+    display: inline;
+  }
+}
+
+/* App shell: warm neutral canvas, zero-chrome mobile top + bottom tab bar, compact desktop bar. */
+.tti-app-shell {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  background-color: var(--tti-canvas);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.tti-demo-banner + #root .tti-app-shell {
+  padding-top: 0;
+}
+
+.tti-app-rem-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1rem;
+  height: 1rem;
+  visibility: hidden;
+  pointer-events: none;
+  contain: layout style paint;
+}
+
+/* Base mobile fallback (short landscape or enlarged text): compact in-flow top navigation. */
+.tti-app-header {
+  border-bottom: 1px solid var(--tti-hairline);
+  background-color: var(--tti-chrome-solid);
+}
+
+.tti-app-header-inner {
+  display: block;
+  padding: 0.375rem calc(1rem + env(safe-area-inset-right, 0px)) 0.375rem
+    calc(1rem + env(safe-area-inset-left, 0px));
+}
+
+.tti-app-brand-mark,
+.tti-app-tagline {
+  display: none;
+}
+
+.tti-app-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+.tti-app-nav {
+  display: block;
+}
+
+.tti-app-nav-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 0.25rem;
+}
+
+.tti-app-nav-list[hidden] {
+  display: none;
+}
+
+.tti-app-nav-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1875rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.25rem;
+  border: 0;
+  border-radius: 0.625rem;
+  background: transparent;
+  color: var(--tti-ink-muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: -0.005em;
+  text-align: center;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  .tti-app-nav-item:hover {
+    color: var(--tti-ink);
+  }
+}
+
+.tti-app-nav-item[data-active='true'] {
+  color: var(--tti-accent);
+  font-weight: 600;
+}
+
+.tti-app-nav-item:active {
+  background-color: var(--tti-active);
+  color: var(--tti-ink);
+  transition-duration: 0ms;
+}
+
+.tti-app-nav-item[data-active='true']:active {
+  background-color: var(--tti-accent-active);
+  color: var(--tti-accent);
+  transition-duration: 0ms;
+}
+
+.tti-app-nav-item[data-active='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 0.0625rem;
+  left: 50%;
+  width: 1.5rem;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: var(--tti-accent);
+  transform: translateX(-50%);
+}
+
+.tti-app-nav-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.tti-app-nav-label {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  hyphens: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tti-app-nav-item,
+  .tti-app-nav-toggle {
+    transition:
+      color 150ms ease,
+      background-color 150ms ease;
+  }
+
+  .tti-app-nav-toggle-icon,
+  .tti-app-nav-toggle-chevron {
+    transition:
+      color 150ms ease,
+      transform 150ms ease;
+  }
+}
+
+/* Enlarged text / narrow widths below 640px: keep in-flow navigation with whole, unclipped labels. */
+@media (max-width: 639.98px) and (max-width: 18.99rem) {
+  .tti-app-header-inner {
+    padding: 0.375rem calc(0.5rem + env(safe-area-inset-right, 0px)) 0.375rem
+      calc(0.5rem + env(safe-area-inset-left, 0px));
+  }
+
+  .tti-app-nav-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639.98px) {
+  html[data-tti-nav-flow='disclosure'] .tti-app-header-inner {
+    padding: 5px calc(8px + env(safe-area-inset-right, 0px)) 5px
+      calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav {
+    display: flex;
+    flex-direction: column;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: var(--tti-ink);
+    font-size: max(15px, 0.75rem);
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: -0.005em;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (hover: hover) {
+    html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle:hover {
+      background-color: var(--tti-hover);
+    }
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle:active {
+    background-color: var(--tti-active);
+    color: var(--tti-ink);
+    transition-duration: 0ms;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle:focus-visible,
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-item:focus-visible {
+    outline: 2px solid var(--tti-accent);
+    outline-offset: 2px;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle-lead {
+    display: inline-flex;
+    align-items: center;
+    gap: max(8px, 0.375rem);
+    min-width: 0;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle-label {
+    min-width: 0;
+    overflow-wrap: break-word;
+    hyphens: none;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle-icon {
+    width: max(18px, 1rem);
+    height: max(18px, 1rem);
+    color: var(--tti-ink-muted);
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-toggle-chevron {
+    width: max(18px, 0.9375rem);
+    height: max(18px, 0.9375rem);
+    color: var(--tti-ink-muted);
+  }
+
+  .tti-app-nav-toggle[aria-expanded='true'] .tti-app-nav-toggle-icon {
+    color: var(--tti-accent);
+  }
+
+  .tti-app-nav-toggle[aria-expanded='true'] .tti-app-nav-toggle-chevron {
+    color: var(--tti-accent);
+    transform: rotate(180deg);
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--tti-hairline);
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-list[hidden] {
+    display: none;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-item {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: max(8px, 0.375rem);
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 8px;
+    border-radius: 0.5rem;
+    font-size: max(15px, 0.75rem);
+    line-height: 1.2;
+    text-align: left;
+  }
+
+  @media (hover: hover) {
+    html[data-tti-nav-flow='disclosure'] .tti-app-nav-item:hover {
+      background-color: var(--tti-hover);
+      color: var(--tti-ink);
+    }
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-icon {
+    width: max(18px, 1rem);
+    height: max(18px, 1rem);
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-item[data-active='true'] {
+    background-color: rgba(14, 90, 80, 0.08);
+  }
+
+  @media (hover: hover) {
+    html[data-tti-nav-flow='disclosure'] .tti-app-nav-item[data-active='true']:hover {
+      background-color: rgba(14, 90, 80, 0.12);
+      color: var(--tti-accent);
+    }
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-item:active {
+    background-color: var(--tti-active);
+    color: var(--tti-ink);
+    transition-duration: 0ms;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-item[data-active='true']:active {
+    background-color: var(--tti-accent-active);
+    color: var(--tti-accent);
+    transition-duration: 0ms;
+  }
+
+  html[data-tti-nav-flow='disclosure'] .tti-app-nav-item[data-active='true']::after {
+    display: none;
+  }
+}
+
+/* Standard mobile portrait: remove top chrome and anchor the four routes in an opaque bottom tab bar. */
+@media screen and (max-width: 639.98px) and (min-width: 19rem) {
+  html:not([data-tti-nav-flow]) {
+    scroll-padding-bottom: calc(
+      var(--tti-tabbar-footprint, calc(3.8125rem + env(safe-area-inset-bottom, 0px))) + 1rem
+    );
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-shell {
+    padding-bottom: calc(
+      var(--tti-tabbar-footprint, calc(3.8125rem + env(safe-area-inset-bottom, 0px))) + 0.5rem
+    );
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-header {
+    border-bottom: 0;
+    background-color: transparent;
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-header-inner {
+    padding: 0;
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-nav {
+    position: fixed;
+    inset-inline: 0;
+    bottom: 0;
+    z-index: 20;
+    border-top: 1px solid rgba(24, 26, 25, 0.12);
+    background-color: var(--tti-chrome-solid);
+    padding: 0.25rem calc(0.5rem + env(safe-area-inset-right, 0px))
+      calc(0.375rem + env(safe-area-inset-bottom, 0px))
+      calc(0.5rem + env(safe-area-inset-left, 0px));
+    box-shadow:
+      0 -1px 0 rgba(24, 26, 25, 0.04),
+      0 -8px 20px -14px rgba(24, 26, 25, 0.16);
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-nav-list {
+    gap: 0.125rem;
+  }
+
+  /* Keep full-viewport route overlays and workout modal unobstructed without shifting shell height. */
+  html:not([data-tti-nav-flow]):has(.route-explorer[data-expanded='true']) .tti-app-nav,
+  html:not([data-tti-nav-flow]):has(dialog.workout-preview[open]) .tti-app-nav {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-nav-item {
+    min-height: 3.125rem;
+    padding: 0.375rem 0.25rem 0.25rem;
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-nav-item[data-active='true']::after {
+    top: -0.25rem;
+    bottom: auto;
+    height: 2.5px;
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-nav-item:focus-visible {
+    outline: 2px solid var(--tti-accent);
+    outline-offset: -2px;
+  }
+
+  html:not([data-tti-nav-flow]) .tti-app-nav-icon {
+    width: 1.375rem;
+    height: 1.375rem;
+  }
+}
+
+/* Desktop and tablet: compact in-flow top header with brand and clean horizontal tabs. */
+@media (min-width: 640px) {
+  .tti-app-header-inner {
+    container: app-header / inline-size;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1.25rem;
+    padding: 0.625rem calc(1.5rem + env(safe-area-inset-right, 0px)) 0.625rem
+      calc(1.5rem + env(safe-area-inset-left, 0px));
+  }
+
+  .tti-app-brand-mark {
+    display: block;
+  }
+
+  .tti-app-title {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 0;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+    clip-path: none;
+    white-space: normal;
+  }
+
+  .tti-app-nav {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .tti-app-nav-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .tti-app-nav-item {
+    flex-direction: row;
+    gap: 0.4375rem;
+    min-height: 2.375rem;
+    padding: 0.4375rem 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    text-align: left;
+  }
+
+  @media (hover: hover) {
+    .tti-app-nav-item:hover {
+      background-color: var(--tti-hover);
+      color: var(--tti-ink);
+    }
+  }
+
+  .tti-app-nav-item[data-active='true'] {
+    color: var(--tti-accent);
+  }
+
+  @media (hover: hover) {
+    .tti-app-nav-item[data-active='true']:hover {
+      background-color: var(--tti-hover);
+      color: var(--tti-accent);
+    }
+  }
+
+  .tti-app-nav-item:active {
+    background-color: var(--tti-active);
+    color: var(--tti-ink);
+    transition-duration: 0ms;
+  }
+
+  .tti-app-nav-item[data-active='true']:active {
+    background-color: var(--tti-accent-active);
+    color: var(--tti-accent);
+    transition-duration: 0ms;
+  }
+
+  .tti-app-nav-item[data-active='true']::after {
+    bottom: 0.125rem;
+    width: calc(100% - 1.5rem);
+    height: 2px;
+  }
+
+  .tti-app-nav-icon {
+    width: 1.0625rem;
+    height: 1.0625rem;
+  }
+
+  @container app-header (width < 31rem) {
+    .tti-app-nav {
+      width: 100%;
+    }
+
+    .tti-app-nav-list {
+      display: grid;
+      width: 100%;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.25rem;
+    }
+
+    .tti-app-nav-item {
+      width: 100%;
+      justify-content: flex-start;
+      gap: 0.375rem;
+      padding: 0.4375rem 0.5rem;
+    }
+
+    .tti-app-nav-item[data-active='true'] {
+      background-color: rgba(14, 90, 80, 0.08);
+    }
+
+    @media (hover: hover) {
+      .tti-app-nav-item[data-active='true']:hover {
+        background-color: rgba(14, 90, 80, 0.12);
+      }
+    }
+
+    .tti-app-nav-item[data-active='true']:active {
+      background-color: var(--tti-accent-active);
+      color: var(--tti-accent);
+      transition-duration: 0ms;
+    }
+
+    .tti-app-nav-item[data-active='true']::after {
+      display: none;
+    }
+  }
+
+  @container app-header (width < 18rem) {
+    .tti-app-nav-list {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.125rem;
+    }
+
+    .tti-app-nav-item {
+      padding: 0.375rem 0.5rem;
+    }
+  }
+}
+
+@media (min-width: 1024px) {
+  .tti-app-tagline {
+    display: inline;
+  }
+}
+
+@media (forced-colors: active) {
+  .tti-app-nav-item[data-active='true']::after {
+    background-color: Highlight;
+  }
+
+  @media screen and (max-width: 639.98px) and (min-width: 19rem) {
+    html:not([data-tti-nav-flow]) .tti-app-nav-item[data-active='true']::after {
+      top: calc(-0.25rem + 1px);
+      height: 3px;
+    }
+  }
+
+  @media (max-width: 639.98px) {
+    html[data-tti-nav-flow='disclosure'] .tti-app-nav-item[data-active='true'],
+    html[data-tti-nav-flow='disclosure'] .tti-app-nav-item[data-active='true']:hover,
+    html[data-tti-nav-flow='disclosure'] .tti-app-nav-item[data-active='true']:active {
+      background-color: Highlight;
+      color: HighlightText;
+    }
+  }
+
+  @media (min-width: 640px) {
+    @container app-header (width < 31rem) {
+      .tti-app-nav-item[data-active='true'],
+      .tti-app-nav-item[data-active='true']:hover,
+      .tti-app-nav-item[data-active='true']:active {
+        background-color: Highlight;
+        color: HighlightText;
+      }
+    }
+  }
+}

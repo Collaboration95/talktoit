@@ -67,7 +67,8 @@ def resolve_worker_count(
 # The scanner only needs enough XML syntax to distinguish top-level elements
 # from tags in comments, CDATA, processing instructions, and child elements.
 # Quoted attribute values are consumed as a unit so a ``>`` in an attribute
-# cannot terminate a start tag early.
+# cannot terminate a start tag early. Unquoted runs stop at either quote
+# or the closing >, so they can be consumed without backtracking.
 _XML_TOKEN_RE = re.compile(
     rb"""
     <!--.*?-->
@@ -75,7 +76,7 @@ _XML_TOKEN_RE = re.compile(
     |<\?.*?\?>
     |<(?P<closing>/?)\s*
       (?P<name>[A-Za-z_][A-Za-z0-9_.:-]*)
-      (?P<body>(?:[^>\"']|\"[^\"]*\"|'[^']*')*)>
+      (?P<body>(?:[^>"']++|"[^"]*"|'[^']*')*+)>
     """,
     re.DOTALL | re.VERBOSE,
 )
@@ -99,75 +100,6 @@ def _iter_top_level_elements(buf: bytes | mmap.mmap) -> Iterator[tuple[bytes, in
 
         name = match.group("name")
         if name is None:
-            continue
-        body = match.group("body") or b""
-        if top_level_depth is None:
-            top_level_depth = 0 if name in _TOP_LEVEL_ELEMENT_NAMES else 1
-        if depth == top_level_depth and name in _TOP_LEVEL_ELEMENT_NAMES:
-            yield name, match.start()
-        if not body.rstrip().endswith(b"/"):
-            depth += 1
-
-
-def split_boundaries(buf: bytes | mmap.mmap, n_workers: int) -> list[tuple[int, int]]:
-    """Split a buffer into byte ranges, snapping to top-level element boundaries.
-
-    This function divides the buffer into roughly equal chunks, but ensures that
-    each chunk boundary falls on a top-level element start tag (<Record, <Workout,
-    or <ActivitySummary). This prevents workers from splitting elements across chunks.
-
-    Algorithm:
-    1. Divide buffer into n_workers ideal chunks
-    2. For each boundary (except the first at 0), scan forward to find the next
-       top-level start tag
-    3. Snap the boundary to that tag's position
-
-    Args:
-        buf: The XML file contents (or mmap view)
-        n_workers: Number of workers (and thus chunks) to create
-
-    Returns:
-        List of (start, end) byte offsets, one per worker. Ranges are contiguous
-        and cover the entire buffer.
-    """
-    N = len(buf)
-    if N == 0:
-        return []
-    if n_workers <= 1:
-        return [(0, N)]
-
-    ideal = (N + n_workers - 1) // n_workers
-    bases = [min(i * ideal, N) for i in range(1, n_workers)]
-    starts = [0, *_snap_to_top_level_starts(buf, bases)]
-    boundaries = [*starts, N]
-
-    # A snapped boundary can coincide with its neighbor when an export has
-    # fewer elements than the requested worker count. Drop those empty ranges
-    # while preserving contiguous coverage of the source bytes.
-    return [(start, end) for start, end in pairwise(boundaries) if end > start]
-
-
-def _snap_to_top_level_starts(buf: bytes | mmap.mmap, bases: list[int]) -> list[int]:
-    """Find the next canonical element start for each requested byte offset.
-
-    This is a single forward lexical pass rather than an independent regex
-    search for each boundary. It keeps tags in comments and CDATA invisible,
-    tracks XML nesting, and only returns ``Record``, ``Workout``, and
-    ``ActivitySummary`` starts directly below ``HealthData``.
-    """
-    snapped = [len(buf)] * len(bases)
-    next_base = 0
-    depth = 0
-    top_level_depth: int | None = None
-
-    for match in _XML_TOKEN_RE.finditer(buf):
-        closing = match.group("closing")
-        if closing:
-            depth = max(0, depth - 1)
-            continue
-
-        name = match.group("name")
-        if name is None:
             # Comment, CDATA, or processing-instruction token.
             continue
         body = match.group("body") or b""
@@ -177,25 +109,43 @@ def _snap_to_top_level_starts(buf: bytes | mmap.mmap, bases: list[int]) -> list[
             # isolation and in low-level tests.
             top_level_depth = 0 if name in _TOP_LEVEL_ELEMENT_NAMES else 1
         if depth == top_level_depth and name in _TOP_LEVEL_ELEMENT_NAMES:
-            position = match.start()
-            while next_base < len(bases) and position >= bases[next_base]:
-                snapped[next_base] = position
-                next_base += 1
-            if next_base == len(bases):
-                break
-
+            yield name, match.start()
         if not body.rstrip().endswith(b"/"):
             depth += 1
 
-    return snapped
+
+def split_boundaries(buf: bytes | mmap.mmap, n_workers: int) -> list[tuple[int, int]]:
+    """Split contiguous byte ranges at the next supported top-level start tag."""
+    return _scan_boundaries(buf, n_workers, counts=None)
 
 
-def _count_top_level_elements(buf: bytes | mmap.mmap) -> dict[str, int]:
-    """Count each supported top-level element in one lexical pass."""
-    counts = {"Record": 0, "Workout": 0, "ActivitySummary": 0}
-    for name, _ in _iter_top_level_elements(buf):
-        counts[name.decode("ascii")] += 1
-    return counts
+def _scan_boundaries(
+    buf: bytes | mmap.mmap, n_workers: int, *, counts: dict[bytes, int] | None
+) -> list[tuple[int, int]]:
+    """Snap ideal cuts in one pass, continuing to EOF when collecting coverage."""
+    size = len(buf)
+    if not size:
+        return []
+    if n_workers <= 1 and counts is None:
+        return [(0, size)]
+
+    workers = max(1, n_workers)
+    ideal = (size + workers - 1) // workers
+    next_cut = ideal
+    boundaries = [0]
+    for name, position in _iter_top_level_elements(buf):
+        if counts is not None:
+            counts[name] += 1
+        if position >= next_cut:
+            boundaries.append(position)
+            # Several cuts inside a large element snap to the same start.
+            # Advance past all of them without emitting empty ranges.
+            next_cut = (position // ideal + 1) * ideal
+            if counts is None and next_cut >= size:
+                break
+
+    boundaries.append(size)
+    return list(pairwise(boundaries))
 
 
 def _assert_top_level_counts(results: list[WorkerResult], expected: dict[str, int]) -> None:
@@ -292,38 +242,36 @@ def _parse_to_shards(xml_path: Path, n_workers: int, shard_dir: Path) -> dict[st
     file_size = xml_path.stat().st_size
     logger.info("ingest.open.file", extra={"payload": {"size_bytes": file_size}})
 
-    # Open file and mmap
-    with open(xml_path, "rb") as f:
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-            # Split into byte ranges
-            logger.info("ingest.split", extra={"payload": {"workers": n_workers}})
-            expected_top_level_counts = _count_top_level_elements(mm)
-            ranges = split_boundaries(mm, n_workers)
-            logger.info("ingest.ranges.created", extra={"payload": {"ranges": len(ranges)}})
+    # Workers open their own maps. Release this one as soon as planning ends.
+    expected = {b"Record": 0, b"Workout": 0, b"ActivitySummary": 0}
+    with open(xml_path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        logger.info("ingest.split", extra={"payload": {"workers": n_workers}})
+        ranges = _scan_boundaries(mm, n_workers, counts=expected)
 
-            for i, (start, end) in enumerate(ranges):
-                logger.info(
-                    "ingest.range",
-                    extra={"payload": {"worker": i, "start_byte": start, "bytes": end - start}},
-                )
+    logger.info("ingest.ranges.created", extra={"payload": {"ranges": len(ranges)}})
+    for i, (start, end) in enumerate(ranges):
+        logger.info(
+            "ingest.range",
+            extra={"payload": {"worker": i, "start_byte": start, "bytes": end - start}},
+        )
 
-            # Phase 2: Parallel execution using ProcessPoolExecutor. Some
-            # restricted runtimes (including sandboxed CI) expose no named
-            # semaphores; correctness is preserved with a visible serial
-            # fallback rather than failing an otherwise valid import.
-            if not ranges:
-                logger.info("ingest.worker.empty")
-                results: list[WorkerResult] = []
-            elif len(ranges) <= 1:
-                logger.info("ingest.worker.single")
-                results = _run_worker_ranges_serial(xml_path, ranges, shard_dir)
-            elif not _multiprocessing_available():
-                logger.warning("Multiprocessing is unavailable; processing the import serially")
-                results = _run_worker_ranges_serial(xml_path, ranges, shard_dir)
-            else:
-                logger.info("ingest.worker.parallel", extra={"payload": {"workers": len(ranges)}})
-                results = _run_worker_ranges_parallel(xml_path, ranges, shard_dir)
-            _assert_top_level_counts(results, expected_top_level_counts)
+    # Phase 2: Parallel execution using ProcessPoolExecutor. Some
+    # restricted runtimes (including sandboxed CI) expose no named
+    # semaphores; correctness is preserved with a visible serial
+    # fallback rather than failing an otherwise valid import.
+    if not ranges:
+        logger.info("ingest.worker.empty")
+        results: list[WorkerResult] = []
+    elif len(ranges) <= 1:
+        logger.info("ingest.worker.single")
+        results = _run_worker_ranges_serial(xml_path, ranges, shard_dir)
+    elif not _multiprocessing_available():
+        logger.warning("Multiprocessing is unavailable; processing the import serially")
+        results = _run_worker_ranges_serial(xml_path, ranges, shard_dir)
+    else:
+        logger.info("ingest.worker.parallel", extra={"payload": {"workers": len(ranges)}})
+        results = _run_worker_ranges_parallel(xml_path, ranges, shard_dir)
+    _assert_top_level_counts(results, {name.decode("ascii"): n for name, n in expected.items()})
 
     # Aggregate results
     total_records = sum(r.records_count for r in results)

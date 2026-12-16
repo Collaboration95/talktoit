@@ -12,7 +12,7 @@ import threading
 import weakref
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -97,11 +97,13 @@ def dataset_snapshot(
                 source_path = requested
             else:
                 conn = _open_snapshot_connection(None)
-            snapshot = DatasetSnapshot(conn, generation, source_path=source_path)
-            with _DATABASE_LIFECYCLE_LOCK:
-                _SNAPSHOTS[conn] = snapshot
             try:
                 with lease_connection(conn):
+                    snapshot = _with_analytic_coverage(
+                        DatasetSnapshot(conn, generation, source_path=source_path)
+                    )
+                    with _DATABASE_LIFECYCLE_LOCK:
+                        _SNAPSHOTS[conn] = snapshot
                     yield snapshot
             finally:
                 with _DATABASE_LIFECYCLE_LOCK:
@@ -112,6 +114,27 @@ def dataset_snapshot(
         # connection-manager lock. Imports keep the newest rollback generation.
         if generation is not None:
             lifecycle.retire_generation(generation.dataset.id, timeout=0)
+
+
+def _with_analytic_coverage(snapshot: DatasetSnapshot) -> DatasetSnapshot:
+    """Show the leased generation's analytical coverage (see ``app.db.data_profile``).
+
+    Only this in-memory view changes; the manifest keeps its v1 receipt dates. A
+    failed read is a safe recovery error that retires and rewrites nothing.
+    """
+    generation = snapshot.generation
+    if generation is None:
+        return snapshot
+    from app.db.dashboard_cache import analytic_dataset
+    from app.db.dataset_lifecycle import DatasetRecoveryError
+
+    try:
+        dataset = analytic_dataset(snapshot.connection, generation.dataset)
+    except duckdb.Error as exc:
+        raise DatasetRecoveryError() from exc
+    if dataset is generation.dataset:
+        return snapshot
+    return replace(snapshot, generation=replace(generation, dataset=dataset))
 
 
 def _open_snapshot_connection(path: Path | None) -> duckdb.DuckDBPyConnection:

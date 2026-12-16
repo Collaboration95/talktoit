@@ -8,7 +8,6 @@ from pathlib import Path
 import duckdb
 import pyarrow.parquet as pq
 import pytest
-from lxml import etree
 
 from app.ingest import bytescan, compatibility, coordinator
 from app.ingest.parser import ingest as ingest_legacy
@@ -167,7 +166,7 @@ def test_all_tables_match_legacy_at_1_2_4_workers_with_owned_sentinels(
 ):
     export = FIXTURE
     if reordered:
-        tree = etree.parse(str(FIXTURE))
+        tree = compatibility.etree.parse(str(FIXTURE))
         for element in tree.iter():
             if not isinstance(element.tag, str) or element is tree.getroot():
                 continue

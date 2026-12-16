@@ -28,7 +28,8 @@ from app.api.settings import router as settings_router
 from app.api.status import router as status_router
 from app.db.dataset_lifecycle import DatasetLifecycle
 from app.db.migrate import SCHEMA_VERSION, migrate
-from app.llm.provider_gateway import make_provider_gateway
+from app.llm.local_http import LOOPBACK_URL_ERROR
+from app.llm.provider_gateway import local_target, make_provider_gateway
 from app.observability import configure_logging
 from app.state.app_state import APP_STATE_SCHEMA_VERSION, AppStateRepository
 from app.state.diagnostics import DiagnosticsRepository, safe_record
@@ -43,7 +44,7 @@ def _package_version() -> str:
     try:
         return version(_DISTRIBUTION_NAME)
     except PackageNotFoundError:
-        return "0.1.0"
+        return "0.2.0"
 
 
 APP_VERSION: Final[str] = _package_version()
@@ -86,27 +87,27 @@ async def _maybe_autostart_litert(app: FastAPI) -> None:
                 meta={"started": "false", "running": "false", "error_class": "autostart_disabled"},
             )
             return
+        endpoint, model = local_target(config)
         result = await asyncio.to_thread(
             litert.ensure_running,
-            base_url=config.get("litert_base_url"),
-            model=config.get("litert_model"),
+            base_url=endpoint,
+            model=model,
         )
         running = bool(result.get("running") or result.get("already_available"))
-        healthy = "false"
-        if running:
+        health = result.get("health")
+        if running and not isinstance(health, dict):
             try:
-                health = await asyncio.to_thread(
-                    litert.health,
-                    1.0,
-                    base_url=config.get("litert_base_url"),
-                    model=config.get("litert_model"),
-                )
-                healthy = _bool_text(health.get("ok"))
+                health = await asyncio.to_thread(litert.health, 1.0, base_url=endpoint, model=model)
             except Exception:
                 _logger.debug("lifespan: litert health probe failed", exc_info=True)
+        healthy = running and isinstance(health, dict) and bool(health.get("ok"))
         error_class = ""
-        if not running:
-            if result.get("reason") == "autostart disabled":
+        if not healthy:
+            if result.get("error") == LOOPBACK_URL_ERROR:
+                error_class = "invalid_endpoint"
+            elif running:
+                error_class = "unhealthy"
+            elif result.get("reason") == "autostart disabled":
                 error_class = "autostart_disabled"
             elif not result.get("binary_available", True):
                 error_class = "binary_missing"
@@ -118,21 +119,21 @@ async def _maybe_autostart_litert(app: FastAPI) -> None:
             getattr(app.state, "diagnostics_repository", None),
             "app",
             "litert_autostart",
-            status="ok" if running else "degraded",
+            status="ok" if healthy else "degraded",
             meta={
                 "started": _bool_text(result.get("started")),
                 "already_running": _bool_text(result.get("already_running")),
                 "running": _bool_text(running),
                 "binary_available": _bool_text(result.get("binary_available")),
-                "healthy": healthy,
+                "healthy": _bool_text(healthy),
                 "error_class": error_class,
             },
         )
-        if running:
+        if healthy:
             _logger.info("lifespan: LiteRT local server running")
         else:
             _logger.warning(
-                "lifespan: LiteRT local server not running (%s)", error_class or "unknown"
+                "lifespan: LiteRT local server unavailable (%s)", error_class or "unknown"
             )
     except Exception:
         _logger.debug("lifespan: litert autostart failed", exc_info=True)

@@ -1,0 +1,711 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "steps-exact-day",
+      "questions": [
+        "Show my daily steps on 9 June 2026",
+        "Show my steps on 2026-06-09",
+        "How many steps did I take on June 9, 2026?",
+        "Show my daily steps on 9 Jun 2026"
+      ],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "steps", "granularity": "day", "start_date": "2026-06-09", "end_date": "2026-06-09"},
+      "data": {
+        "metric_label": "Steps", "metric_unit": "count", "granularity": "day",
+        "series": [{"bucket": "2026-06-09", "value": 8900}]
+      }
+    },
+    {
+      "id": "steps-exact-day-unrecorded",
+      "questions": ["How many steps did I take on May 31, 2026?"],
+      "template": "fallback", "tool": "get_trend",
+      "args": {"metric_id": "steps", "granularity": "day", "start_date": "2026-05-31", "end_date": "2026-05-31"},
+      "data": {"reason": "no_matching_data"}
+    },
+    {
+      "id": "workouts-exact-day-no-sessions",
+      "questions": ["How many workouts on 9 June 2026?"],
+      "template": "period_summary", "tool": "get_period_summary",
+      "args": {"start_date": "2026-06-09", "end_date": "2026-06-09"},
+      "data": {
+        "period_start": "2026-06-09", "period_end": "2026-06-09",
+        "metrics": [
+          {"label": "Workouts", "value": 0, "unit": "sessions"},
+          {"label": "Total Distance", "value": null, "unit": "km"},
+          {"label": "Total Duration", "value": null, "unit": "min"},
+          {"label": "Active Energy", "value": null}
+        ]
+      }
+    },
+    {
+      "id": "clarify-invalid-or-ambiguous-day",
+      "questions": [
+        "How many workouts on 31 June 2026?",
+        "Show steps on 9 June 2026 last week",
+        "How many steps did I take on June 31, 2026?"
+      ],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "steps-daily-last-week",
+      "questions": ["Could you plot my step count by day last week?"],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "steps", "granularity": "day", "start_date": "2026-06-01", "end_date": "2026-06-07"},
+      "data": {
+        "metric_label": "Steps", "metric_unit": "count", "granularity": "day",
+        "series": [
+          {"bucket": "2026-06-01", "value": 8523},
+          {"bucket": "2026-06-02", "value": 10421},
+          {"bucket": "2026-06-03", "value": 6789},
+          {"bucket": "2026-06-04", "value": 9321},
+          {"bucket": "2026-06-05", "value": 12100},
+          {"bucket": "2026-06-06", "value": 7600},
+          {"bucket": "2026-06-07", "value": 5400}
+        ]
+      }
+    },
+    {
+      "id": "steps-daily-explicit-range",
+      "questions": [
+        "Show steps from 2026-06-06 to 2026-06-10 by day",
+        "Daily steps from June 6–10, 2026",
+        "Daily steps from 6 Jun 2026 to 10 Jun 2026"
+      ],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "steps", "granularity": "day", "start_date": "2026-06-06", "end_date": "2026-06-10"},
+      "data": {
+        "metric_label": "Steps", "metric_unit": "count", "granularity": "day",
+        "series": [
+          {"bucket": "2026-06-06", "value": 7600},
+          {"bucket": "2026-06-07", "value": 5400},
+          {"bucket": "2026-06-08", "value": 11800},
+          {"bucket": "2026-06-09", "value": 8900},
+          {"bucket": "2026-06-10", "value": 10100}
+        ]
+      }
+    },
+    {
+      "id": "steps-weekly-this-month",
+      "questions": ["Show my steps this month"],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "steps", "granularity": "week", "start_date": "2026-06-01", "end_date": "2026-06-10"},
+      "data": {
+        "metric_label": "Steps", "metric_unit": "count", "granularity": "week",
+        "series": [
+          {"bucket": "2026-W23", "value": 60154},
+          {"bucket": "2026-W24", "value": 30800}
+        ]
+      }
+    },
+    {
+      "id": "resting-hr-weekly-this-month",
+      "questions": ["Weekly RHR this month"],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {
+        "metric_id": "HKQuantityTypeIdentifierRestingHeartRate", "granularity": "week",
+        "start_date": "2026-06-01", "end_date": "2026-06-10"
+      },
+      "data": {
+        "metric_label": "Resting HR", "metric_unit": "bpm", "granularity": "week",
+        "series": [
+          {"bucket": "2026-W23", "value": 51},
+          {"bucket": "2026-W24", "value": 48.5}
+        ]
+      }
+    },
+    {
+      "id": "resting-hr-daily-this-week",
+      "questions": ["How has my daily resting heart-rate changed this week?"],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {
+        "metric_id": "HKQuantityTypeIdentifierRestingHeartRate", "granularity": "day",
+        "start_date": "2026-06-08", "end_date": "2026-06-10"
+      },
+      "data": {
+        "metric_label": "Resting HR", "metric_unit": "bpm", "granularity": "day",
+        "series": [
+          {"bucket": "2026-06-08", "value": 49},
+          {"bucket": "2026-06-09", "value": null},
+          {"bucket": "2026-06-10", "value": 48}
+        ]
+      }
+    },
+    {
+      "id": "resting-hr-monthly-june-2026",
+      "questions": ["Show resting heart rate for June 2026 grouped by month"],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {
+        "metric_id": "HKQuantityTypeIdentifierRestingHeartRate", "granularity": "month",
+        "start_date": "2026-06-01", "end_date": "2026-06-30"
+      },
+      "data": {
+        "metric_label": "Resting HR", "metric_unit": "bpm", "granularity": "month",
+        "series": [
+          {"bucket": "2026-06", "value": 50}
+        ]
+      }
+    },
+    {
+      "id": "hrv-weekly-range",
+      "questions": [
+        "Show my heart-rate variability SDNN from 5–10 June 2026 by week",
+        "Group HRV by week between 2026-06-05 and 2026-06-10"
+      ],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "hrv", "granularity": "week", "start_date": "2026-06-05", "end_date": "2026-06-10"},
+      "data": {
+        "metric_label": "HRV SDNN", "metric_unit": "ms", "granularity": "week",
+        "series": [
+          {"bucket": "2026-W23", "value": 48.65},
+          {"bucket": "2026-W24", "value": 38.9}
+        ]
+      }
+    },
+    {
+      "id": "sleep-daily-explicit-range",
+      "questions": [
+        "Show daily sleep interval coverage from 2026-06-04 to 2026-06-08",
+        "Plot daily sleep from 4–8 June 2026",
+        "Plot daily sleep from 4 to 8 June 2026"
+      ],
+      "template": "trend_chart", "tool": "get_sleep_trend",
+      "args": {"start_date": "2026-06-04", "end_date": "2026-06-08", "granularity": "day"},
+      "data": {
+        "metric_label": "Sleep", "metric_unit": "hours", "granularity": "day",
+        "series": [
+          {"bucket": "2026-06-04", "value": null},
+          {"bucket": "2026-06-05", "value": 7.5},
+          {"bucket": "2026-06-06", "value": null},
+          {"bucket": "2026-06-07", "value": null},
+          {"bucket": "2026-06-08", "value": 7}
+        ]
+      }
+    },
+    {
+      "id": "sleep-weekly-explicit-range",
+      "questions": ["How did I sleep from 1–10 June 2026?", "Show weekly sleep this month"],
+      "template": "trend_chart", "tool": "get_sleep_trend",
+      "args": {"start_date": "2026-06-01", "end_date": "2026-06-10", "granularity": "week"},
+      "data": {
+        "metric_label": "Sleep", "metric_unit": "hours", "granularity": "week",
+        "series": [
+          {"bucket": "2026-W23", "value": 7.5},
+          {"bucket": "2026-W24", "value": 7}
+        ]
+      }
+    },
+    {
+      "id": "sleep-last-month-empty",
+      "questions": ["Show daily sleep last month"],
+      "template": "fallback", "tool": "get_sleep_trend",
+      "args": {"start_date": "2026-05-01", "end_date": "2026-05-31", "granularity": "day"},
+      "data": {"reason": "no_matching_data"}
+    },
+    {
+      "id": "recent-workouts-in-chronological-order",
+      "questions": ["Show my last 5 workouts", "Show my most recent workouts"],
+      "template": "recent_workouts", "tool": "get_recent_workouts",
+      "args": {"n": 5},
+      "data": {
+        "title": "Recent workouts", "limit": 5, "has_more": false,
+        "start_date": null, "end_date": null,
+        "workouts": [
+          {"activity_type": "Cycling", "date": "2026-06-08T18:00:00+08:00", "duration_minutes": 120, "distance_meters": 45000, "avg_heart_rate": 138, "energy_burned_kj": 3800},
+          {"activity_type": "Traditional Strength Training", "date": "2026-06-06T18:00:00+08:00", "duration_minutes": 60, "distance_meters": null, "avg_heart_rate": 125, "energy_burned_kj": 1800},
+          {"activity_type": "Running", "date": "2026-06-05T07:00:00+08:00", "duration_minutes": 45.5, "distance_meters": 8500, "avg_heart_rate": 148, "energy_burned_kj": 2500}
+        ]
+      }
+    },
+    {
+      "id": "recent-workouts-limited",
+      "questions": ["Show my two most recent workouts"],
+      "template": "recent_workouts", "tool": "get_recent_workouts",
+      "args": {"n": 2},
+      "data": {
+        "limit": 2, "has_more": true,
+        "workouts": [
+          {"activity_type": "Cycling", "duration_minutes": 120},
+          {"activity_type": "Traditional Strength Training", "duration_minutes": 60}
+        ]
+      }
+    },
+    {
+      "id": "recent-runs-window",
+      "questions": ["Show my last five runs over the last 7 days"],
+      "template": "recent_workouts", "tool": "get_recent_workouts",
+      "args": {"n": 5, "activity_type": "Running", "start_date": "2026-06-04", "end_date": "2026-06-10"},
+      "data": {
+        "title": "Recent running workouts", "limit": 5, "has_more": false,
+        "start_date": "2026-06-04", "end_date": "2026-06-10",
+        "workouts": [{"activity_type": "Running", "distance_meters": 8500}]
+      }
+    },
+    {
+      "id": "recent-workouts-specific-day",
+      "questions": ["Show my recent gym sessions on 6 June 2026"],
+      "template": "recent_workouts", "tool": "get_recent_workouts",
+      "args": {"n": 5, "activity_type": "TraditionalStrengthTraining", "start_date": "2026-06-06", "end_date": "2026-06-06"},
+      "data": {
+        "start_date": "2026-06-06", "end_date": "2026-06-06", "has_more": false,
+        "workouts": [{"activity_type": "Traditional Strength Training", "duration_minutes": 60}]
+      }
+    },
+    {
+      "id": "recent-workouts-no-match",
+      "questions": ["Show my recent workouts on 9 June 2026"],
+      "template": "fallback", "tool": "get_recent_workouts",
+      "args": {"n": 5, "start_date": "2026-06-09", "end_date": "2026-06-09"},
+      "data": {"reason": "no_matching_data"}
+    },
+    {
+      "id": "recent-workouts-invalid-count-or-mixed-ranking",
+      "questions": ["Show my last 21 workouts", "Show the longest of my last five runs"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "last-workout-unscoped",
+      "questions": ["What was my most recent workout?"],
+      "template": "workout_card", "tool": "get_last_workout",
+      "args": {},
+      "data": {
+        "activity_type": "Cycling", "date": "2026-06-08T18:00:00+08:00", "duration_minutes": 120,
+        "avg_heart_rate": 138, "max_heart_rate": 172, "distance_meters": 45000, "distance_unit": "m",
+        "elevation_ascent_meters": 320
+      }
+    },
+    {
+      "id": "last-long-run",
+      "questions": ["May I see my latest long run?"],
+      "template": "workout_card", "tool": "get_last_workout",
+      "args": {"activity_type": "Running", "min_duration_minutes": 30},
+      "data": {
+        "activity_type": "Running", "date": "2026-06-05T07:00:00+08:00", "duration_minutes": 45.5,
+        "avg_heart_rate": 148, "max_heart_rate": 178, "distance_meters": 8500, "distance_unit": "m",
+        "elevation_ascent_meters": 45
+      }
+    },
+    {
+      "id": "last-ride-last-week-empty",
+      "questions": ["Show my last ride last week"],
+      "template": "fallback", "tool": "get_last_workout",
+      "args": {"activity_type": "Cycling", "start_date": "2026-06-01", "end_date": "2026-06-07"},
+      "data": {"reason": "no_matching_data"}
+    },
+    {
+      "id": "period-summary-all-last-week",
+      "questions": ["How many workouts did I do last week?"],
+      "template": "period_summary", "tool": "get_period_summary",
+      "args": {"start_date": "2026-06-01", "end_date": "2026-06-07"},
+      "data": {
+        "period_start": "2026-06-01", "period_end": "2026-06-07",
+        "metrics": [
+          {"label": "Workouts", "value": 2, "unit": "sessions"},
+          {"label": "Total Distance", "value": 8.5, "unit": "km"},
+          {"label": "Total Duration", "value": 105.5, "unit": "min"},
+          {"label": "Active Energy"}
+        ]
+      }
+    },
+    {
+      "id": "period-summary-running-this-week",
+      "questions": ["How many running workouts did I do this week?"],
+      "template": "period_summary", "tool": "get_period_summary",
+      "args": {"start_date": "2026-06-08", "end_date": "2026-06-10", "activity_type": "Running"},
+      "data": {
+        "period_start": "2026-06-08", "period_end": "2026-06-10",
+        "metrics": [
+          {"label": "Workouts", "value": 0, "unit": "sessions"},
+          {"label": "Total Distance", "value": null, "unit": "km"},
+          {"label": "Total Duration", "value": null, "unit": "min"},
+          {"label": "Active Energy"}
+        ]
+      }
+    },
+    {
+      "id": "period-summary-strength-explicit-range",
+      "questions": ["How many gym sessions from 2026-06-01 to 2026-06-10?"],
+      "template": "period_summary", "tool": "get_period_summary",
+      "args": {"start_date": "2026-06-01", "end_date": "2026-06-10", "activity_type": "TraditionalStrengthTraining"},
+      "data": {
+        "period_start": "2026-06-01", "period_end": "2026-06-10",
+        "metrics": [
+          {"label": "Workouts", "value": 1, "unit": "sessions"},
+          {"label": "Total Distance", "value": null, "unit": "km"},
+          {"label": "Total Duration", "value": 60, "unit": "min"},
+          {"label": "Active Energy"}
+        ]
+      }
+    },
+    {
+      "id": "top-runs-by-distance",
+      "questions": ["Top 2 runs by distance from 5–8 June 2026", "Show my top two runs by distance from 5–8 June 2026"],
+      "template": "ranked_list", "tool": "get_top_workouts",
+      "args": {"activity_type": "Running", "metric": "distance", "n": 2, "start_date": "2026-06-05", "end_date": "2026-06-08"},
+      "data": {"rows": [{"rank": 1, "value": 8.5, "unit": "km", "secondary_value": 45.5, "secondary_unit": "min"}]}
+    },
+    {
+      "id": "top-runs-by-duration",
+      "questions": ["Show my longest five runs", "Show my five longest runs"],
+      "template": "ranked_list", "tool": "get_top_workouts",
+      "args": {"activity_type": "Running", "metric": "duration", "n": 5},
+      "data": {"rows": [{"rank": 1, "value": 45.5, "unit": "min", "secondary_value": 8.5, "secondary_unit": "km"}]}
+    },
+    {
+      "id": "top-cycling-duration-this-year",
+      "questions": ["Top 3 longest rides this year", "My longest three rides this year"],
+      "template": "ranked_list", "tool": "get_top_workouts",
+      "args": {"activity_type": "Cycling", "metric": "duration", "n": 3, "start_date": "2026-01-01", "end_date": "2026-06-10"},
+      "data": {"rows": [{"rank": 1, "value": 120, "unit": "min", "secondary_value": 45, "secondary_unit": "km"}]}
+    },
+    {
+      "id": "highest-hr-gym-last-week",
+      "questions": ["Which was my top gym session by average heart rate last week?"],
+      "template": "ranked_list", "tool": "get_top_workouts",
+      "args": {
+        "activity_type": "TraditionalStrengthTraining", "metric": "avg_hr", "n": 1,
+        "start_date": "2026-06-01", "end_date": "2026-06-07"
+      },
+      "data": {"rows": [{"rank": 1, "value": 125, "unit": "bpm", "secondary_value": 60, "secondary_unit": "min"}]}
+    },
+    {
+      "id": "compare-workouts-this-week-vs-last-week",
+      "questions": ["Compare my workouts this week vs last week"],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {"this_start": "2026-06-08", "this_end": "2026-06-10", "last_start": "2026-06-01", "last_end": "2026-06-07"},
+      "data": {
+        "metrics": [
+          {"label": "Sessions", "this_value": 1, "last_value": 2, "delta": -1, "unit": "sessions", "direction": "down"},
+          {"label": "Total Distance", "this_value": 45, "last_value": 8.5, "delta": 36.5, "unit": "km", "direction": "up"},
+          {"label": "Total Duration", "this_value": 120, "last_value": 105.5, "delta": 14.5, "unit": "min", "direction": "up"},
+          {"label": "Active Energy"}
+        ]
+      }
+    },
+    {
+      "id": "compare-workouts-last-week-first",
+      "questions": ["Compare my workouts last week vs this week", "My workouts last week versus this week"],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {
+        "this_start": "2026-06-01", "this_end": "2026-06-07", "last_start": "2026-06-08", "last_end": "2026-06-10"
+      },
+      "data": {
+        "this_period_label": "1 Jun 2026 to 7 Jun 2026", "last_period_label": "8 Jun 2026 to 10 Jun 2026",
+        "metrics": [
+          {"label": "Sessions", "this_value": 2, "last_value": 1, "delta": 1, "unit": "sessions", "direction": "up"},
+          {"label": "Total Distance", "this_value": 8.5, "last_value": 45, "delta": -36.5, "unit": "km", "direction": "down"},
+          {"label": "Total Duration", "this_value": 105.5, "last_value": 120, "delta": -14.5, "unit": "min", "direction": "down"},
+          {"label": "Active Energy"}
+        ]
+      }
+    },
+    {
+      "id": "compare-steps-explicit-ranges",
+      "questions": ["Compare steps between June 8–10 and June 1–7, 2026", "Compare my steps this week with last week"],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {
+        "metric_ids": ["steps"], "this_start": "2026-06-08", "this_end": "2026-06-10",
+        "last_start": "2026-06-01", "last_end": "2026-06-07"
+      },
+      "data": {
+        "metrics": [
+          {
+            "label": "Steps per observed day", "this_value": 10266.666667, "last_value": 8593.428571,
+            "delta": 1673.238095, "unit": "steps/day", "direction": "up", "this_observed_days": 3,
+            "this_requested_days": 3, "last_observed_days": 7, "last_requested_days": 7,
+            "value_basis": "observed_day_mean", "direction_tone": "neutral"
+          }
+        ]
+      }
+    },
+    {
+      "id": "compare-resting-hr-and-hrv-explicit",
+      "questions": [
+        "Compare resting HR and HRV from 2026-06-08 to 2026-06-10 vs 2026-06-01 to 2026-06-07",
+        "Compare resting heart rate and HRV from 8–10 June 2026 with 1–7 June 2026",
+        "Compare resting heart rate and HRV this week vs last week"
+      ],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {
+        "metric_ids": ["resting_hr", "hrv"], "this_start": "2026-06-08", "this_end": "2026-06-10",
+        "last_start": "2026-06-01", "last_end": "2026-06-07"
+      },
+      "data": {
+        "metrics": [
+          {
+            "label": "Resting HR", "this_value": 48.5, "last_value": 51, "delta": -2.5, "unit": "bpm",
+            "direction": "down", "this_observed_days": 2, "this_requested_days": 3, "last_observed_days": 3,
+            "last_requested_days": 7, "value_basis": "observation_mean", "direction_tone": "neutral"
+          },
+          {
+            "label": "HRV SDNN", "this_value": 38.9, "last_value": 48.65, "delta": -9.75, "unit": "ms",
+            "direction": "down", "this_observed_days": 1, "this_requested_days": 3, "last_observed_days": 2,
+            "last_requested_days": 7, "value_basis": "observation_mean", "direction_tone": "neutral"
+          }
+        ]
+      }
+    },
+    {
+      "id": "compare-hrv-last-week-first",
+      "questions": ["HRV last week vs. this week", "Compare my HRV last week with this week"],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {
+        "metric_ids": ["hrv"], "this_start": "2026-06-01", "this_end": "2026-06-07",
+        "last_start": "2026-06-08", "last_end": "2026-06-10"
+      },
+      "data": {
+        "metrics": [
+          {
+            "label": "HRV SDNN", "this_value": 48.65, "last_value": 38.9, "delta": 9.75, "unit": "ms",
+            "direction": "up", "this_observed_days": 2, "this_requested_days": 7, "last_observed_days": 1,
+            "last_requested_days": 3, "value_basis": "observation_mean", "direction_tone": "neutral"
+          }
+        ]
+      }
+    },
+    {
+      "id": "compare-resting-hr-month-to-date-empty-prior",
+      "questions": ["Compare resting heart rate this month vs last month"],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {
+        "metric_ids": ["resting_hr"], "this_start": "2026-06-01", "this_end": "2026-06-10",
+        "last_start": "2026-05-01", "last_end": "2026-05-31"
+      },
+      "data": {
+        "metrics": [
+          {
+            "label": "Resting HR", "this_value": 50, "last_value": null, "delta": null, "unit": "bpm",
+            "direction": "flat", "this_observed_days": 5, "this_requested_days": 10, "last_observed_days": 0,
+            "last_requested_days": 31, "value_basis": "observation_mean", "direction_tone": "neutral"
+          }
+        ]
+      }
+    },
+    {
+      "id": "compare-three-metrics-empty-prior",
+      "questions": ["Compare steps, resting heart rate, and HRV from 2026-06-01 to 2026-06-05 vs 2026-05-25 to 2026-05-31"],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {
+        "metric_ids": ["steps", "resting_hr", "hrv"], "this_start": "2026-06-01", "this_end": "2026-06-05",
+        "last_start": "2026-05-25", "last_end": "2026-05-31"
+      },
+      "data": {
+        "metrics": [
+          {
+            "label": "Steps per observed day", "this_value": 9430.8, "last_value": null, "delta": null,
+            "unit": "steps/day", "direction": "flat", "this_observed_days": 5, "this_requested_days": 5,
+            "last_observed_days": 0, "last_requested_days": 7, "value_basis": "observed_day_mean",
+            "direction_tone": "neutral"
+          },
+          {
+            "label": "Resting HR", "this_value": 51, "last_value": null, "delta": null, "unit": "bpm",
+            "direction": "flat", "this_observed_days": 3, "this_requested_days": 5, "last_observed_days": 0,
+            "last_requested_days": 7, "value_basis": "observation_mean", "direction_tone": "neutral"
+          },
+          {
+            "label": "HRV SDNN", "this_value": 45.2, "last_value": null, "delta": null, "unit": "ms",
+            "direction": "flat", "this_observed_days": 1, "this_requested_days": 5, "last_observed_days": 0,
+            "last_requested_days": 7, "value_basis": "observation_mean", "direction_tone": "neutral"
+          }
+        ]
+      }
+    },
+    {
+      "id": "followup-regroup-steps-monthly",
+      "parent": "steps-weekly-this-month",
+      "questions": ["Show it monthly"],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "steps", "granularity": "month", "start_date": "2026-06-01", "end_date": "2026-06-10"},
+      "data": {
+        "metric_label": "Steps", "metric_unit": "count", "granularity": "month",
+        "series": [
+          {"bucket": "2026-06", "value": 90954}
+        ]
+      }
+    },
+    {
+      "id": "followup-regroup-hrv-daily",
+      "parent": "hrv-weekly-range",
+      "questions": [
+        "Daily instead",
+        "Show HRV daily instead"
+      ],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "hrv", "granularity": "day", "start_date": "2026-06-05", "end_date": "2026-06-10"},
+      "data": {
+        "metric_label": "HRV SDNN", "metric_unit": "ms", "granularity": "day",
+        "series": [
+          {"bucket": "2026-06-05", "value": 45.2},
+          {"bucket": "2026-06-06", "value": null},
+          {"bucket": "2026-06-07", "value": 52.1},
+          {"bucket": "2026-06-08", "value": null},
+          {"bucket": "2026-06-09", "value": null},
+          {"bucket": "2026-06-10", "value": 38.9}
+        ]
+      }
+    },
+    {
+      "id": "followup-filter-ranked-cycling",
+      "parent": "top-runs-by-distance",
+      "questions": ["Filter that to rides"],
+      "template": "ranked_list", "tool": "get_top_workouts",
+      "args": {"activity_type": "Cycling", "metric": "distance", "n": 2, "start_date": "2026-06-05", "end_date": "2026-06-08"},
+      "data": {"rows": [{"rank": 1, "value": 45, "unit": "km", "secondary_value": 120, "secondary_unit": "min"}]}
+    },
+    {
+      "id": "followup-compare-running-prior-period",
+      "parent": "period-summary-running-this-week",
+      "questions": ["Compare to the previous period"],
+      "template": "comparison", "tool": "get_comparison",
+      "args": {
+        "activity_type": "Running", "this_start": "2026-06-08", "this_end": "2026-06-10",
+        "last_start": "2026-06-05", "last_end": "2026-06-07"
+      },
+      "data": {
+        "metrics": [
+          {"label": "Sessions", "this_value": 0, "last_value": 1, "delta": -1, "unit": "sessions", "direction": "down"},
+          {"label": "Total Distance", "this_value": null, "last_value": 8.5, "delta": null, "unit": "km", "direction": "flat"},
+          {"label": "Total Duration", "this_value": null, "last_value": 45.5, "delta": null, "unit": "min", "direction": "flat"},
+          {"label": "Active Energy"}
+        ]
+      }
+    },
+    {
+      "id": "followup-mismatched-metric-refusal",
+      "parent": "hrv-weekly-range",
+      "questions": ["Show steps daily instead"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "unsupported-sleep-stages",
+      "questions": ["How much REM did I get from 2026-06-01 to 2026-06-07?"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "unsupported"},
+      "data": {"reason": "unsupported"}
+    },
+    {
+      "id": "unsupported-pace-ranking",
+      "questions": ["Rank my running workouts by pace this year"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "unsupported"},
+      "data": {"reason": "unsupported"}
+    },
+    {
+      "id": "clarify-measured-hr-during-workout",
+      "questions": ["Show HR during my most recent workout"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "clarify-conflicting-granularity",
+      "questions": ["Show weekly steps by day this month"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "clarify-multi-metric-trend",
+      "questions": ["Plot steps and heart rate variability by day last week"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "clarify-comparison-missing-year",
+      "questions": ["Compare steps between June 8–10 and June 1–7"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "clarify-metric-comparison-relative-dates",
+      "questions": ["Compare resting heart rate this week vs last month", "Compare steps this week vs last"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "clarify-workout-comparison-filters",
+      "questions": ["Compare running and cycling this week vs last week", "Compare my workouts by pace this week vs last week"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "steps-total-last-week",
+      "questions": ["How many steps did I take last week?", "What were my total steps last week?"],
+      "template": "step_total", "tool": "get_step_total",
+      "args": {"start_date": "2026-06-01", "end_date": "2026-06-07"},
+      "data": {"title": "Step total", "start_date": "2026-06-01", "end_date": "2026-06-07", "total_steps": 60154, "observed_days": 7, "requested_days": 7}
+    },
+    {
+      "id": "steps-total-partial-this-week",
+      "questions": ["How many steps did I take this week?"],
+      "template": "step_total", "tool": "get_step_total",
+      "args": {"start_date": "2026-06-08", "end_date": "2026-06-10"},
+      "data": {"title": "Step total", "start_date": "2026-06-08", "end_date": "2026-06-10", "total_steps": 30800, "observed_days": 3, "requested_days": 3}
+    },
+    {
+      "id": "steps-total-latest-seven-days",
+      "questions": ["How many steps did I take over the last 7 days?", "Total steps from 2026-06-04 to 2026-06-10"],
+      "template": "step_total", "tool": "get_step_total",
+      "args": {"start_date": "2026-06-04", "end_date": "2026-06-10"},
+      "data": {"title": "Step total", "start_date": "2026-06-04", "end_date": "2026-06-10", "total_steps": 65221, "observed_days": 7, "requested_days": 7}
+    },
+    {
+      "id": "steps-total-unrecorded-month",
+      "questions": ["How many steps did I take in May 2026?"],
+      "template": "fallback", "tool": "get_step_total",
+      "args": {"start_date": "2026-05-01", "end_date": "2026-05-31"},
+      "data": {"reason": "no_matching_data"}
+    },
+    {
+      "id": "followup-regroup-step-total-weekly",
+      "parent": "steps-total-latest-seven-days",
+      "questions": ["By week", "Show it weekly"],
+      "template": "trend_chart", "tool": "get_trend",
+      "args": {"metric_id": "steps", "granularity": "week", "start_date": "2026-06-04", "end_date": "2026-06-10"},
+      "data": {
+        "metric_label": "Steps", "metric_unit": "count", "granularity": "week",
+        "series": [{"bucket": "2026-W23", "value": 34421}, {"bucket": "2026-W24", "value": 30800}]
+      }
+    },
+    {
+      "id": "followup-compare-step-total-explained",
+      "parent": "steps-total-last-week",
+      "questions": ["Compare to the previous period"],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "clarify-step-total-ambiguous-or-qualified",
+      "questions": [
+        "How many steps did I take over the last week?",
+        "How many steps did I take last week on my watch?",
+        "How many steps did I take in May?"
+      ],
+      "template": "fallback", "tool": "get_fallback_answer",
+      "args": {"reason": "clarification_needed"},
+      "data": {"reason": "clarification_needed"}
+    },
+    {
+      "id": "steps-average-last-week",
+      "questions": ["How many steps did I take on average last week?"],
+      "template": "metric_average", "tool": "get_metric_average",
+      "args": {"metric_id": "steps", "start_date": "2026-06-01", "end_date": "2026-06-07"},
+      "data": {
+        "metric_id": "steps", "start_date": "2026-06-01", "end_date": "2026-06-07",
+        "mean": 8593.42857142857, "value_basis": "observed_day_mean", "observed_days": 7,
+        "requested_days": 7, "total_steps": 60154, "zero_days": 0
+      }
+    }
+  ]
+}

@@ -11,20 +11,40 @@ import asyncio
 import json
 import logging
 import time
-from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
-
-import openai
 
 from app.db.async_worker import run_db_worker
 from app.db.data_profile import DataProfile, get_data_profile
 from app.db.queries import get_fallback
-from app.llm.answer_facts import deterministic_narrative, narration_facts
+from app.llm.answer_facts import (
+    comparison_needs_local_text,
+    narration_facts,
+    trend_narration_misstates,
+    workout_coverage,
+)
 from app.llm.client import DEFAULT_MODEL
-from app.llm.local_planner import is_sleep_question, plan_local_question
+from app.llm.local_planner import (
+    SOURCE_CLARIFICATION,
+    is_sleep_question,
+    names_data_source,
+    plan_drops_requested_activity,
+    plan_local_question,
+)
+from app.llm.local_presentation import (
+    RESULT_NARRATIVES,
+    empty_ranked_fallback_text,
+    local_answer_text,
+)
 from app.llm.provider_gateway import ProviderGateway, ProviderUnavailableError
 from app.llm.provider_projection import narration_projection, planning_projection
-from app.llm.tools import TOOL_NAMES, dispatch_tool, normalize_tool_name, render_tool_catalog
+from app.llm.tools import (
+    LOCAL_ONLY_ARGUMENTS,
+    REMOTE_TOOL_NAMES,
+    TOOL_NAMES,
+    dispatch_tool,
+    normalize_tool_name,
+    render_tool_catalog,
+)
 from app.models.chat import ChatResponse, ResponseMetadata
 from app.models.templates import FallbackData, FallbackReason
 from app.state.diagnostics import (
@@ -36,6 +56,7 @@ from app.state.diagnostics import (
 
 if TYPE_CHECKING:
     import duckdb
+    import openai
 
 logger = logging.getLogger(__name__)
 
@@ -73,14 +94,32 @@ Rules:
 2. Never mention raw database rows, SQL, JSON, or implementation details.
 3. Be concise and friendly.
 4. The user's timezone is Asia/Singapore (+0800).
-5. The local dataset is current through {today}; use that date for relative language.
+5. {anchor_rule}
 6. State only facts present in the tool result. Do not call a workout long, intense,
    or a best effort unless the result itself establishes that claim.
 """
+_DATED_ANCHOR_RULE = (
+    "The local dataset is current through {today}; use that date for relative language."
+)
+# Without a dated local day there is no "today": the computer clock is never one.
+_UNDATED_ANCHOR_RULE = (
+    "No dated local day is known; never use the computer clock, "
+    "and give only the dates in the tool result."
+)
+
+
+_ACTIVITY_SCOPE_GUIDANCE = (
+    "I couldn't limit this answer to the workout type you asked about, so it isn't shown. "
+    "Try asking again, or ask about runs, rides or strength sessions, for example "
+    "“Show my last ride”."
+)
 
 
 def _make_fallback_response(
-    question: str, narrative: str = "", reason: FallbackReason = "unavailable"
+    question: str,
+    narrative: str = "",
+    reason: FallbackReason = "unavailable",
+    text: str | None = None,
 ) -> ChatResponse:
     """Build a fallback ChatResponse for error cases.
 
@@ -88,6 +127,7 @@ def _make_fallback_response(
         question: The original user question.
         narrative: Optional narrative text for the response.
         reason: Validated local outcome used for recovery guidance.
+        text: Optional application guidance that replaces the reason's default.
 
     Returns:
         A :class:`ChatResponse` with template_id ``"fallback"``.
@@ -109,7 +149,7 @@ def _make_fallback_response(
         ),
     }
     fallback: FallbackData = get_fallback(
-        question, text=guidance.get(reason, guidance["unavailable"])
+        question, text=text or guidance.get(reason, guidance["unavailable"])
     )
     fallback.reason = reason
     return ChatResponse(
@@ -156,7 +196,11 @@ def _parse_tool_plan(content: str | None) -> dict[str, Any] | None:
     return payload
 
 
-def _validated_plan(plan: dict[str, Any] | None) -> tuple[str, dict[str, Any]] | None:
+def _validated_plan(
+    plan: dict[str, Any] | None,
+    *,
+    allowed_tools: tuple[str, ...] = TOOL_NAMES,
+) -> tuple[str, dict[str, Any]] | None:
     """Validate a model or local planner payload before dispatching it."""
     if plan is None:
         return None
@@ -165,7 +209,7 @@ def _validated_plan(plan: dict[str, Any] | None) -> tuple[str, dict[str, Any]] |
     if not isinstance(raw_tool_name, str):
         return None
     tool_name = normalize_tool_name(raw_tool_name)
-    if tool_name not in TOOL_NAMES:
+    if tool_name not in allowed_tools:
         return None
 
     args = plan.get("arguments", {})
@@ -174,13 +218,14 @@ def _validated_plan(plan: dict[str, Any] | None) -> tuple[str, dict[str, Any]] |
     return tool_name, args
 
 
-def _local_narrative(template_id: str, data: dict[str, Any]) -> str:
-    """Build a grounded local narrative from the same approved facts as the model."""
-    return deterministic_narrative(template_id, narration_facts(template_id, data))
-
-
 def _terminal_response(
-    template_id: str, data: dict[str, Any], question: str = ""
+    template_id: str,
+    data: dict[str, Any],
+    question: str = "",
+    *,
+    tool_name: str | None = None,
+    args: dict[str, Any] | None = None,
+    data_profile: DataProfile | None = None,
 ) -> ChatResponse | None:
     """Return terminal local results that must never be sent to narration.
 
@@ -189,18 +234,29 @@ def _terminal_response(
     sentence rather than making an ungrounded model call.
     """
     series = data.get("series", [])
-    if (template_id == "ranked_list" and not data.get("rows")) or (
-        template_id == "trend_chart"
-        and not any(isinstance(point, dict) and point.get("value") is not None for point in series)
+    if (
+        (template_id == "ranked_list" and not data.get("rows"))
+        or (template_id == "recent_workouts" and not data.get("workouts"))
+        or (
+            template_id == "trend_chart"
+            and not any(
+                isinstance(point, dict) and point.get("value") is not None for point in series
+            )
+        )
     ):
+        text = (
+            empty_ranked_fallback_text(args, data_profile)
+            if template_id == "ranked_list" and tool_name == "get_top_workouts"
+            else (
+                "No matching measurements were found. Try a wider date range, "
+                "another metric or workout type, or check available data in Settings."
+            )
+        )
         fallback = FallbackData(
             question=question,
             table=None,
             reason="no_matching_data",
-            text=(
-                "No matching measurements were found. Try a wider date range, "
-                "another metric or workout type, or check available data in Settings."
-            ),
+            text=text,
         )
         return ChatResponse(
             template_id="fallback",
@@ -215,12 +271,18 @@ def _terminal_response(
             narrative="",
             metadata=ResponseMetadata(provenance="fallback"),
         )
-    if not narration_facts(template_id, data):
+    worded_by_result = template_id in RESULT_NARRATIVES
+    if worded_by_result or not narration_facts(template_id, data):
+        _, narrative = local_answer_text(
+            tool_name or "", args or {}, template_id, data, data_profile
+        )
         return ChatResponse(
             template_id=template_id,
             data=data,
-            narrative=_local_narrative(template_id, data),
-            metadata=ResponseMetadata(provenance="remote_planned"),
+            narrative=narrative,
+            metadata=ResponseMetadata(
+                provenance="deterministic_local" if worded_by_result else "remote_planned"
+            ),
         )
     return None
 
@@ -236,7 +298,7 @@ class ChatOrchestrator:
 
     def __init__(
         self,
-        client: openai.AsyncOpenAI,
+        client: openai.AsyncOpenAI | None,
         conn: duckdb.DuckDBPyConnection,
         model: str = DEFAULT_MODEL,
         gateway: ProviderGateway | None = None,
@@ -268,9 +330,8 @@ class ChatOrchestrator:
     ) -> ChatResponse:
         """Process a question and return a structured chat response.
 
-        Sends the question to the LLM with all tool schemas. The LLM must
-        call exactly one tool. The tool result populates ``data``; the LLM
-        then composes the ``narrative``.
+        Recognized plans run entirely locally. For other questions the optional
+        provider may select a remote-eligible tool and narrate projected facts.
 
         Args:
             question: The natural-language health question from the user.
@@ -291,7 +352,12 @@ class ChatOrchestrator:
         self.executed_plan = None
         if data_profile is None:
             data_profile = await run_db_worker(get_data_profile, self.conn)
-        today = (data_profile.latest_date or date.today()).isoformat()
+        latest = data_profile.latest_date
+        anchor_rule = (
+            _DATED_ANCHOR_RULE.format(today=latest.isoformat())
+            if latest is not None
+            else _UNDATED_ANCHOR_RULE
+        )
 
         # ── Stage 1: deterministic local plan ────────────────────────────────
         # A recognised question must not touch the optional provider. This is
@@ -301,6 +367,15 @@ class ChatOrchestrator:
             local_plan = _validated_plan(plan_local_question(question, data_profile))
         if local_plan is None and not local_plan_checked:
             local_plan = _validated_plan(plan_local_question(question, data_profile))
+        if names_data_source(question) and (
+            local_plan is None or local_plan[0] != "get_fallback_answer"
+        ):
+            # No tool keeps, groups or compares recording sources. Never run a plan, such
+            # as an edit of an earlier answer, or ask the optional provider for one, that
+            # would answer for every source.
+            return _make_fallback_response(
+                question, reason="clarification_needed", text=SOURCE_CLARIFICATION
+            )
         if local_plan is not None:
             tool_name, args = local_plan
             self.executed_plan = {"tool_name": tool_name, "arguments": dict(args)}
@@ -320,22 +395,31 @@ class ChatOrchestrator:
                     "llm.local_tool_dispatch_failed", extra={"payload": {"tool": tool_name}}
                 )
                 return _make_fallback_response(question)
-            terminal = _terminal_response(template_id, data_dict, question)
+            terminal = _terminal_response(
+                template_id,
+                data_dict,
+                question,
+                tool_name=tool_name,
+                args=args,
+                data_profile=data_profile,
+            )
             if terminal is not None:
                 return terminal
+            presented, narrative = local_answer_text(
+                tool_name, args, template_id, data_dict, data_profile
+            )
             return ChatResponse(
                 template_id=template_id,
-                data=data_dict,
-                narrative=_local_narrative(template_id, data_dict),
+                data=presented,
+                narrative=narrative,
                 metadata=ResponseMetadata(provenance="deterministic_local"),
             )
 
         # ── Stage 2: optional remote plan for unresolved wording ────────────
         planner_prompt = _PLANNER_PROMPT.format(
-            today=today,
             data_context=data_profile.planner_summary(),
             tool_catalog=render_tool_catalog(),
-            tool_names=", ".join(TOOL_NAMES),
+            tool_names=", ".join(REMOTE_TOOL_NAMES),
         )
         planner_messages: list[dict[str, Any]] = [
             {"role": "system", "content": planner_prompt},
@@ -371,7 +455,7 @@ class ChatOrchestrator:
                 meta={"mode": "remote", "model": self.model, "error_class": "provider_unavailable"},
             )
 
-        resolved_plan = _validated_plan(plan)
+        resolved_plan = _validated_plan(plan, allowed_tools=REMOTE_TOOL_NAMES)
         if resolved_plan is None:
             return _make_fallback_response(
                 question,
@@ -381,6 +465,16 @@ class ChatOrchestrator:
         if tool_name == "get_fallback_answer":
             return _make_fallback_response(question, reason="clarification_needed")
         self.executed_plan = {"tool_name": tool_name, "arguments": dict(args)}
+        if LOCAL_ONLY_ARGUMENTS.intersection(args):
+            # The provider catalog offers no display unit; reject one like any unknown argument.
+            return _make_fallback_response(question)
+        if plan_drops_requested_activity(question, tool_name, args):
+            # Never show other workouts, or an unrelated measure, as the one type requested,
+            # and never save the refused plan as the one this answer executed.
+            self.executed_plan = None
+            return _make_fallback_response(
+                question, reason="clarification_needed", text=_ACTIVITY_SCOPE_GUIDANCE
+            )
 
         # ── Execute the tool ─────────────────────────────────────────────────
         try:
@@ -391,19 +485,45 @@ class ChatOrchestrator:
             logger.exception("llm.tool_dispatch_failed", extra={"payload": {"tool": tool_name}})
             return _make_fallback_response(question)
 
-        terminal = _terminal_response(template_id, data_dict, question)
+        terminal = _terminal_response(
+            template_id,
+            data_dict,
+            question,
+            tool_name=tool_name,
+            args=args,
+            data_profile=data_profile,
+        )
         if terminal is not None:
             return terminal
 
         if tool_name == "get_sleep_trend" or data_dict.get("metric_label") == "Sleep":
+            _, sleep_text = local_answer_text(tool_name, args, template_id, data_dict, data_profile)
             return ChatResponse(
                 template_id=template_id,
                 data=data_dict,
-                narrative=_local_narrative(template_id, data_dict),
+                narrative=sleep_text,
                 metadata=ResponseMetadata(provenance="remote_planned"),
             )
 
-        narrative_prompt = _NARRATIVE_PROMPT.format(today=today)
+        presented, fallback_narrative = local_answer_text(
+            tool_name, args, template_id, data_dict, data_profile
+        )
+        partial = workout_coverage(template_id, presented) is not None
+        if (
+            partial
+            or trend_narration_misstates(template_id, presented)
+            or comparison_needs_local_text(template_id, presented)
+        ):
+            # Narration facts omit measured counts and round each reading, so provider
+            # prose could state a partial total as complete, misstate a shown trend
+            # reading, or lose or invent a measured comparison change. Only local text is exact.
+            return ChatResponse(
+                template_id=template_id,
+                data=presented,
+                narrative=fallback_narrative,
+                metadata=ResponseMetadata(provenance="remote_planned"),
+            )
+        narrative_prompt = _NARRATIVE_PROMPT.format(anchor_rule=anchor_rule)
         projection = narration_projection(question, tool_name, data_dict, template_id=template_id)
         compact_result = json.dumps(projection, default=str, separators=(",", ":"))
         narrative_messages: list[dict[str, Any]] = [
@@ -419,7 +539,7 @@ class ChatOrchestrator:
         try:
             narrative = await self._complete_provider("narration", narrative_messages)
             if not narrative.strip():
-                narrative = _local_narrative(template_id, data_dict)
+                narrative = fallback_narrative
             safe_record(
                 self.diagnostics_repository,
                 "narrator",
@@ -436,11 +556,11 @@ class ChatOrchestrator:
                 duration_ms=round((time.perf_counter() - narrative_started) * 1000, 3),
                 meta={"mode": "local", "model": "local", "error_class": "provider_unavailable"},
             )
-            narrative = _local_narrative(template_id, data_dict)
+            narrative = fallback_narrative
 
         return ChatResponse(
             template_id=template_id,
-            data=data_dict,
+            data=presented,
             narrative=narrative,
             metadata=ResponseMetadata(provenance="remote_planned"),
         )
@@ -483,6 +603,8 @@ class ChatOrchestrator:
         """Use the process gateway when available; preserve CLI/test injection."""
         if self.gateway is not None:
             return await self.gateway.complete(stage, messages)
+        if self.client is None:
+            raise ProviderUnavailableError("Remote provider is unavailable")
         try:
             response = await self.client.chat.completions.create(
                 model=self.model,

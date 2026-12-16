@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import mmap
 from itertools import pairwise
 from pathlib import Path
+
+import pytest
 
 import app.ingest.coordinator as coordinator
 
@@ -112,3 +115,74 @@ def test_pool_construction_failure_falls_back_before_submitting_work(
         "records-0000-0000.parquet",
         "records-0001-0000.parquet",
     ]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_parse_to_shards_scans_once_and_releases_map_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """A cut inside a long record must not stop coverage of later elements."""
+    attrs = (
+        'sourceName="時計 > /" startDate="2026-01-01 00:00:00 +0000" '
+        'endDate="2026-01-01 00:01:00 +0000"'
+    )
+    padding = "x" * 1024
+    prefix = (
+        "<HealthData note='quoted > /'>"
+        '<?export-note <Record type="fake"/> ?>'
+        f'<Record type="StepCount" {attrs} value="10">'
+        f'<MetadataEntry key="note" value="{padding}"/>'
+        "</Record>"
+    ).encode()
+    suffix = (
+        f'<Workout workoutActivityType="Running" {attrs}/>'
+        f'<Record type="StepCount" {attrs} value="20"/></HealthData>'
+    ).encode()
+    export = tmp_path / "export.xml"
+    export.write_bytes(prefix + suffix)
+    size = len(prefix) + len(suffix)
+    pattern = coordinator._XML_TOKEN_RE
+    mappings: list[mmap.mmap] = []
+    dispatched = []
+
+    class ObservedTokens:
+        def finditer(self, buf):
+            mappings.append(buf)
+            return pattern.finditer(buf)
+
+    real_parse = coordinator.parse_byte_range
+
+    def observe_worker(**kwargs):
+        assert len(mappings) == 1
+        assert mappings[0].closed
+        dispatched.append((kwargs["start_byte"], kwargs["end_byte"]))
+        return real_parse(**kwargs)
+
+    # Run both real ranges in-process so the test can observe the parent's map.
+    monkeypatch.setattr(coordinator, "_XML_TOKEN_RE", ObservedTokens())
+    monkeypatch.setattr(coordinator, "_multiprocessing_available", lambda: False)
+    monkeypatch.setattr(coordinator, "parse_byte_range", observe_worker)
+    assert coordinator.split_boundaries(prefix + suffix, 1) == [(0, size)]
+    assert not mappings
+    result = coordinator._parse_to_shards(export, workers, tmp_path / "shards")
+
+    assert dispatched == ([(0, size)] if workers == 1 else [(0, len(prefix)), (len(prefix), size)])
+    assert result["records"] == 2
+    assert result["workouts"] == result["record_metadata"] == 1
+
+
+def test_split_boundaries_skip_nested_tags_and_collapse_coincident_cuts() -> None:
+    """Standalone planning never starts a range inside a nested element."""
+    prefix = (
+        '<HealthData><Record type="outer" sourceName="München > /">'
+        + " " * 300
+        + '<Record type="nested"/>'
+        "<MetadataEntry key='k' value='v > /'><![CDATA[<ActivitySummary/>]]></MetadataEntry>"
+        "</Record>"
+    ).encode()
+    source = prefix + b'<Workout workoutActivityType="Run"/>' + b" " * 400 + b"</HealthData>"
+    assert coordinator.split_boundaries(source, 6) == [
+        (0, len(prefix)),
+        (len(prefix), len(source)),
+    ]
+    assert coordinator.split_boundaries(b"", 2) == []

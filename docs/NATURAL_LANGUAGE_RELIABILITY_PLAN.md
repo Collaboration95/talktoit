@@ -1,8 +1,8 @@
 # Natural-language chat reliability: investigation and implementation plan
 
-Date: 16 September 2026. Investigated revision: `460285a`.
+> Historical proposal. See the [local chat guide](LOCAL_CHAT_LOOP.md) for current commands, supported behavior and regression tests.
 
-Status: proposed implementation; application code has not been changed.
+Date: 16 September 2026. Investigated revision: `460285a`.
 
 ## 1. Outcome and scope
 

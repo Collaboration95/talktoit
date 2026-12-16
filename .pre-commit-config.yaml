@@ -10,7 +10,7 @@ repos:
     hooks:
       - id: pyright
         name: pyright
-        entry: uv run --directory backend pyright
+        entry: make typecheck-backend
         language: system
         types: [python]
         pass_filenames: false

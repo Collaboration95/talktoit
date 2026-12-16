@@ -9,19 +9,17 @@ import { askQuestion } from '@/api/chat'
 // keeps the `navigator.userAgent.includes('jsdom')` guard in the components.
 describe('askQuestion abort wiring', () => {
   it('forwards the caller-provided AbortSignal into fetch', async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            template_id: 'workout_card',
-            data: { activity_type: 'Running' },
-            narrative: 'Test.',
-            metadata: { api_version: 'v1', provenance: 'deterministic_local' },
-          }),
-          { status: 200 },
-        ),
-      )
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          template_id: 'workout_card',
+          data: { activity_type: 'Running' },
+          narrative: 'Test.',
+          metadata: { api_version: 'v1', provenance: 'deterministic_local' },
+        }),
+        { status: 200 },
+      ),
+    )
     const controller = new AbortController()
     await askQuestion('show my last run', { signal: controller.signal })
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined

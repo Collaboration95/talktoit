@@ -1,0 +1,648 @@
+/* Leave room for the focus ring when the browser scrolls to a keyboard target. */
+.tti-dashboard-view :where(button, summary, select, input, [role='slider']) {
+  scroll-margin-block: 0.5rem;
+}
+
+/* Trend panel header metadata sits snugly below period on mobile, right-aligned beside it on desktop. */
+.tti-dashboard-view .tti-trend-section {
+  container: trend-card / inline-size;
+}
+
+@container trend-card (width >= 29rem) {
+  .tti-dashboard-view .tti-trend-section-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 3px;
+    column-gap: 16px;
+    margin-bottom: 14px;
+  }
+
+  .tti-dashboard-view .tti-trend-section-meta {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: end;
+    justify-self: end;
+    text-align: right;
+    padding-bottom: 1px;
+    white-space: nowrap;
+  }
+
+  .tti-dashboard-view .tti-trend-section-subtitle {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-top: 1px;
+  }
+}
+
+/* The shared chart puts the date and reading between two navigation buttons. */
+.tti-dashboard-view figure,
+.tti-dashboard-view .tti-trend-single-day {
+  container: dashboard-chart / inline-size;
+}
+
+@container dashboard-chart (width < 16rem) {
+  .tti-dashboard-view figcaption button:not(.tti-trend-step) {
+    max-width: max(44px, 16%);
+  }
+
+  .tti-dashboard-view figcaption button:not(.tti-trend-step) + div > div {
+    line-height: 1.35;
+  }
+}
+
+/* Dashboard trend inspector: left-aligned reading + separate soft-teal 44px step buttons on the right. */
+.tti-dashboard-view .tti-trend-date-tag-muted {
+  display: none;
+}
+
+/* Reserve natural height across competing Dashboard trend dates in one shared CSS grid cell. */
+.tti-dashboard-view .tti-trend-date-reserved {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  width: 100%;
+}
+
+.tti-dashboard-view .tti-trend-date-reserved > .tti-trend-date-inline {
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.tti-dashboard-view .tti-trend-date-sizer {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tti-dashboard-view .tti-trend-date-sizer [data-sizer-text]::before {
+  content: attr(data-sizer-text);
+  content: attr(data-sizer-text) / '';
+}
+
+@container dashboard-chart (width >= 6.5rem) {
+  .tti-dashboard-view .tti-trend-date-qualifier,
+  .tti-dashboard-view .tti-trend-date-sizer [data-sizer-qualifier] {
+    white-space: nowrap;
+  }
+}
+
+@container dashboard-chart (width >= 19rem) {
+  .tti-dashboard-view .tti-trend-inspector {
+    column-gap: 8px;
+  }
+
+  .tti-dashboard-view .tti-trend-readout {
+    padding-right: 8px;
+  }
+
+  .tti-dashboard-view .tti-trend-value {
+    font-size: 1.375rem;
+    line-height: 1.15;
+  }
+}
+
+@container dashboard-chart (width >= 26rem) {
+  .tti-dashboard-view .tti-trend-value {
+    font-size: 1.5rem;
+    line-height: 1.15;
+  }
+}
+
+/* Keep prefixed dates at a steady two lines (Latest/Selected above phrase) with no dangling dot when fixed 44px step buttons leave too little text width. */
+@container dashboard-chart (width < calc(88px + 12.5rem)) {
+  .tti-dashboard-view .tti-trend-date-prefixed .tti-trend-date-inline {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .tti-dashboard-view .tti-trend-date-prefixed .tti-trend-date-sep {
+    display: none;
+  }
+
+  .tti-dashboard-view .tti-trend-date-prefixed .tti-trend-date-tag-muted {
+    display: block;
+  }
+
+  .tti-dashboard-view .tti-trend-date-prefixed .tti-trend-date-phrase {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+/* Narrow or enlarged text fallback: place the step buttons in a full-width pair under the reading. */
+@container dashboard-chart (width < 15rem) {
+  .tti-dashboard-view .tti-trend-inspector {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 8px;
+    row-gap: 8px;
+    align-items: stretch;
+  }
+
+  .tti-dashboard-view .tti-trend-readout {
+    grid-column: 1 / -1;
+    padding-right: 0;
+  }
+
+  .tti-dashboard-view .tti-trend-step {
+    width: 100%;
+  }
+}
+
+@container dashboard-chart (width < 8.25rem) {
+  .tti-dashboard-view .tti-trend-date .tti-trend-date-inline {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .tti-dashboard-view .tti-trend-date .tti-trend-date-sep {
+    display: none;
+  }
+
+  .tti-dashboard-view .tti-trend-date .tti-trend-date-tag-muted {
+    display: block;
+  }
+
+  .tti-dashboard-view .tti-trend-date .tti-trend-date-phrase {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+.tti-dashboard-header {
+  container: dashboard-header / inline-size;
+  z-index: 30;
+}
+
+/* Keep the Dashboard title enlarged without mid-word breaks at 320px and 200% text. */
+.tti-dashboard-header .tti-dashboard-title {
+  font-size: min(1.625rem, 15.5cqi);
+}
+
+@media (min-width: 640px) {
+  .tti-dashboard-header .tti-dashboard-title {
+    font-size: min(2rem, 15.5cqi);
+  }
+}
+
+.tti-dashboard-view .tti-rings-card {
+  container: rings-card / inline-size;
+  padding: 13px 16px;
+}
+
+.tti-dashboard-view .tti-rings-card > div:first-child {
+  margin-bottom: 8px;
+}
+
+@media (max-width: 350px) {
+  .tti-dashboard-view .tti-rings-card {
+    padding: 13px 12px;
+  }
+}
+
+@media (min-width: 640px) {
+  .tti-dashboard-view .tti-rings-card {
+    padding: 20px 24px;
+  }
+
+  .tti-dashboard-view .tti-rings-card > div:first-child {
+    margin-bottom: 12px;
+  }
+}
+
+.tti-rings-card .tti-rings-select {
+  min-height: 44px;
+  padding: 6px 30px 6px 10px;
+  border-color: rgba(23, 25, 23, 0.12);
+  background-color: #ffffff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tti-rings-card .tti-rings-select-chevron {
+  right: 10px;
+}
+
+.tti-rings-card .tti-rings-date-badge {
+  padding: 5px 10px;
+}
+
+@media (hover: hover) {
+  .tti-rings-card .tti-rings-select:not(:disabled):hover {
+    border-color: rgba(23, 25, 23, 0.18);
+    background-color: #f6f6f4;
+  }
+}
+
+.tti-rings-card .tti-rings-select:not(:disabled):active {
+  border-color: rgba(23, 25, 23, 0.22);
+  background-color: #e4e5e1;
+  transition-duration: 0ms;
+}
+
+@container rings-card (width < 17rem) {
+  .tti-rings-card .tti-rings-day-control {
+    align-items: flex-start;
+  }
+}
+
+/* Keep full dates legible with a 44px touch target at 320px and 200% enlarged text. */
+@container rings-card (width < 14rem) {
+  .tti-rings-card .tti-rings-select {
+    padding: 6px 27px 6px 9px;
+  }
+
+  .tti-rings-card .tti-rings-select-chevron {
+    right: 8px;
+  }
+}
+
+.tti-rings-panel {
+  container: rings-panel / inline-size;
+}
+
+.tti-rings-panel .tti-rings-layout {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.tti-rings-panel .tti-rings-canvas {
+  width: 96px;
+  height: 96px;
+}
+
+.tti-rings-panel .tti-rings-readings {
+  container: rings-readings / inline-size;
+  width: 100%;
+  min-width: 0;
+}
+
+@container rings-panel (width < 14rem) {
+  .tti-rings-panel .tti-rings-canvas {
+    width: 88px;
+    height: 88px;
+  }
+}
+
+@container rings-panel (width >= 19rem) {
+  .tti-rings-panel .tti-rings-layout {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+  }
+
+  .tti-rings-panel .tti-rings-canvas {
+    width: 104px;
+    height: 104px;
+  }
+
+  .tti-rings-panel .tti-rings-readings {
+    width: auto;
+    flex: 1 1 0%;
+  }
+}
+
+@container rings-panel (width >= 21.5rem) {
+  .tti-rings-panel .tti-rings-canvas {
+    width: 124px;
+    height: 124px;
+  }
+}
+
+@container rings-panel (width >= 24.5rem) {
+  .tti-rings-panel .tti-rings-layout {
+    gap: 1.5rem;
+  }
+
+  .tti-rings-panel .tti-rings-canvas {
+    width: 156px;
+    height: 156px;
+  }
+
+  .tti-rings-panel .tti-ring-row {
+    padding-block: 12px;
+  }
+
+  .tti-rings-panel .tti-ring-row:first-child {
+    padding-top: 2px;
+  }
+
+  .tti-rings-panel .tti-ring-row:last-child {
+    padding-bottom: 2px;
+  }
+}
+
+@container rings-panel (width >= 30rem) {
+  .tti-rings-panel .tti-rings-layout {
+    gap: 2rem;
+  }
+
+  .tti-rings-panel .tti-rings-readings {
+    max-width: 18.5rem;
+  }
+}
+
+/* Align recorded totals, slash column, muted goals, and footer legend from intrinsic widths. */
+@supports (grid-template-columns: subgrid) {
+  @container rings-readings (width >= 12rem) {
+    .tti-rings-readings .tti-rings-grid {
+      display: grid;
+      grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(0, auto);
+    }
+
+    .tti-rings-readings .tti-rings-list {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: subgrid;
+    }
+
+    .tti-rings-readings .tti-ring-row {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: subgrid;
+      align-items: baseline;
+      column-gap: 0;
+    }
+
+    .tti-rings-readings .tti-ring-label {
+      grid-column: 1;
+      padding-right: 0.5rem;
+    }
+
+    .tti-rings-readings .tti-ring-dd {
+      grid-column: 2 / -1;
+      margin-left: 0;
+      display: grid;
+      grid-template-columns: subgrid;
+      align-items: baseline;
+      justify-items: stretch;
+      column-gap: 0;
+      row-gap: 0.125rem;
+      width: auto;
+      max-width: none;
+      min-width: 0;
+    }
+
+    .tti-rings-readings .tti-ring-value {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      display: grid;
+      grid-template-columns: subgrid;
+      align-items: baseline;
+      column-gap: 0;
+      min-width: 0;
+    }
+
+    .tti-rings-readings .tti-ring-current {
+      grid-column: 1;
+      justify-self: end;
+      text-align: right;
+      min-width: 0;
+    }
+
+    .tti-rings-readings .tti-ring-denom {
+      grid-column: 2;
+      justify-self: start;
+      text-align: left;
+      white-space: pre-wrap;
+      min-width: 0;
+    }
+
+    .tti-rings-readings .tti-ring-note {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      justify-self: end;
+      text-align: right;
+    }
+
+    .tti-rings-readings .tti-rings-caption {
+      grid-column: 1 / -1;
+    }
+
+    .tti-rings-readings .tti-rings-caption-aligned {
+      display: grid;
+      grid-template-columns: subgrid;
+      align-items: baseline;
+      column-gap: 0;
+    }
+
+    .tti-rings-readings .tti-rings-caption-visual {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: subgrid;
+      align-items: baseline;
+      column-gap: 0;
+      min-width: 0;
+    }
+
+    .tti-rings-readings .tti-rings-caption-recorded {
+      grid-column: 1 / 3;
+      justify-self: end;
+      text-align: right;
+      min-width: 0;
+    }
+
+    .tti-rings-readings .tti-rings-caption-goal {
+      grid-column: 3;
+      justify-self: start;
+      text-align: left;
+      white-space: pre-wrap;
+      min-width: 0;
+    }
+  }
+
+  @container rings-readings (width >= 13.5rem) {
+    .tti-rings-readings .tti-ring-label {
+      padding-right: 0.75rem;
+    }
+  }
+}
+
+.tti-period-controls {
+  container: period-controls / inline-size;
+}
+
+.tti-period-controls .tti-period-preset-grid {
+  grid-template-columns: minmax(4.25rem, 1.45fr) repeat(3, minmax(2.75rem, 1fr));
+}
+
+.tti-period-controls .tti-period-option,
+.tti-period-controls .tti-period-custom-toggle,
+.tti-period-controls .tti-period-apply {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  .tti-period-controls .tti-period-option[aria-pressed='false']:not(:disabled):hover,
+  .tti-period-controls .tti-period-custom-toggle[data-applied='false']:hover {
+    color: #171917;
+  }
+
+  .tti-period-controls .tti-period-apply[data-prominent='true']:hover {
+    background-color: #0b4941;
+  }
+
+  .tti-period-controls .tti-period-apply[data-prominent='false']:hover {
+    border-color: rgba(0, 0, 0, 0.18);
+    background-color: #f6f6f4;
+  }
+}
+
+.tti-period-controls .tti-period-option[aria-pressed='false']:not(:disabled):active,
+.tti-period-controls .tti-period-custom-toggle[data-applied='false']:active {
+  background-color: rgba(23, 25, 23, 0.11);
+  color: #171917;
+  transition-duration: 0ms;
+}
+
+.tti-period-controls .tti-period-option[aria-pressed='true']:not(:disabled):active,
+.tti-period-controls .tti-period-custom-toggle[data-applied='true']:active {
+  background-color: #e6e7e4;
+  color: #171917;
+  transition-duration: 0ms;
+}
+
+.tti-period-controls .tti-period-apply[data-prominent='true']:active {
+  background-color: #083831;
+  color: #ffffff;
+  transition-duration: 0ms;
+}
+
+.tti-period-controls .tti-period-apply[data-prominent='false']:active {
+  border-color: rgba(23, 25, 23, 0.24);
+  background-color: #e6e7e4;
+  color: #171917;
+  transition-duration: 0ms;
+}
+
+/* On narrow viewports or enlarged text, keep the 4 presets in one track and lift Custom out as a standalone action. */
+@container period-controls (width < 21rem) {
+  .tti-period-controls .tti-period-track {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0;
+    border-radius: 0;
+    background-color: transparent;
+    box-shadow: none;
+  }
+
+  .tti-period-controls .tti-period-presets {
+    flex: none;
+    width: 100%;
+    padding: 3px;
+    border-radius: 12px;
+    background-color: #eaeae6;
+    box-shadow: inset 0 1px 1px rgba(23, 25, 23, 0.045);
+  }
+
+  .tti-period-controls .tti-period-option {
+    min-height: 36px;
+  }
+
+  .tti-period-controls .tti-period-option::before {
+    inset-block: -4px;
+  }
+
+  .tti-period-controls .tti-period-custom-toggle {
+    flex: none;
+    width: auto;
+    max-width: 100%;
+    min-height: 36px;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid rgba(23, 25, 23, 0.11);
+    border-radius: 10px;
+    background-color: #ffffff;
+    color: #171917;
+    box-shadow: 0 1px 1px rgba(23, 25, 23, 0.03);
+  }
+
+  .tti-period-controls .tti-period-custom-toggle[aria-expanded='true'] {
+    border-color: rgba(23, 25, 23, 0.18);
+    background-color: #f3f3ef;
+    color: #171917;
+  }
+
+  .tti-period-controls .tti-period-custom-toggle[data-applied='true'] {
+    border-color: rgba(15, 92, 82, 0.32);
+    background-color: #eef5f3;
+    color: #0f5c52;
+    font-weight: 600;
+  }
+
+  .tti-period-controls .tti-period-custom-toggle[data-applied='false']:active {
+    border-color: rgba(23, 25, 23, 0.24);
+    background-color: #e3e4e0;
+    color: #171917;
+    transition-duration: 0ms;
+  }
+
+  .tti-period-controls .tti-period-custom-toggle[data-applied='true']:active {
+    border-color: rgba(15, 92, 82, 0.42);
+    background-color: #d8e7e3;
+    color: #0a463e;
+    transition-duration: 0ms;
+  }
+
+  .tti-period-controls .tti-period-custom-toggle::before {
+    inset-block: -4px;
+  }
+}
+
+/* At 320px and 200% text, arrange the four period presets in a balanced 2x2 grid above Custom. */
+@container period-controls (width < 13rem) {
+  .tti-period-controls .tti-period-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px;
+  }
+
+  .tti-period-controls .tti-period-option {
+    min-height: 44px;
+  }
+
+  .tti-period-controls .tti-period-option::before {
+    inset-block: 0;
+  }
+}
+
+/* The decorative separator only belongs on the single-line toolbar. */
+@container period-controls (width < 43rem) {
+  .tti-period-controls .tti-period-divider {
+    display: none;
+  }
+}
+
+@container period-controls (width < 29rem) {
+  .tti-period-controls .tti-period-form {
+    width: 100%;
+    flex: 1 1 100%;
+    align-items: flex-end;
+  }
+
+  .tti-period-controls .tti-period-inputs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex: 1 1 15.5rem;
+    gap: 0.5rem;
+  }
+
+  .tti-period-controls .tti-period-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.25rem;
+  }
+
+  .tti-period-controls .tti-period-input {
+    width: 100%;
+  }
+}
+
+@container period-controls (width < 15.5rem) {
+  .tti-period-controls .tti-period-inputs {
+    grid-template-columns: minmax(0, 1fr);
+    flex-basis: 100%;
+  }
+}

@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -32,6 +32,11 @@ _CURRENT: ContextVar[ImportOperation | None] = ContextVar("import_operation", de
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_RECORD = 1024 * 1024
 _INTERRUPTED = "The import was interrupted. Choose your export to try again."
+MAX_IMPORT_BYTES = int(os.environ.get("TTI_IMPORT_MAX_BYTES", str(2 * 1024**3)))
+INVALID_ARCHIVE = (
+    "Could not open this Health ZIP. Choose an unencrypted export containing one export.xml "
+    "within the import size limit, or choose the XML file directly."
+)
 
 
 def _now() -> str:
@@ -85,6 +90,7 @@ class JobRecord(_Strict):
         if value not in {
             None,
             _INTERRUPTED,
+            INVALID_ARCHIVE,
             "The import was cancelled.",
             "The import did not finish. Choose your export to try again.",
         }:
@@ -169,10 +175,11 @@ class ImportOperation:
         self.record_path = self.directory / "record.json"
         self.lock_path = self.directory / "operation.lock"
         self.upload_path = self.directory / "upload.xml"
+        self.archive_path = self.directory / "upload.zip"
         self.fd = fd
 
     @classmethod
-    def create(cls, lifecycle: DatasetLifecycle) -> ImportOperation:
+    def create(cls, lifecycle: DatasetLifecycle, *, archive: bool = False) -> ImportOperation:
         """Allocate and persist ownership before any upload bytes or handoff."""
         lifecycle.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         _identity(lifecycle.root)
@@ -194,16 +201,42 @@ class ImportOperation:
                 created_at=_now(),
             )
             operation.write_record(record)
-            upload_fd = os.open(operation.upload_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.close(upload_fd)
-            record.artifacts.append(operation._artifact("upload", operation.upload_path))
-            operation.write_record(record)
+            paths = [operation.upload_path]
+            if archive:
+                paths.append(operation.archive_path)
+            for path in paths:
+                upload_fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.close(upload_fd)
+                record.artifacts.append(operation._artifact("upload", path))
+                operation.write_record(record)
             _sync(store)
             _sync(lifecycle.root)
             return operation
         except BaseException:
             os.close(fd)
             raise
+
+    @contextmanager
+    def upload_writer(self, path: Path) -> Generator[BinaryIO, None, None]:
+        """Open only an empty, owned upload before streaming the ZIP or XML into it."""
+        record = self.read_record()
+        target = next(
+            (a for a in record.artifacts if a.kind == "upload" and a.path == str(path)), None
+        )
+        if record.closed or target is None or path not in (self.upload_path, self.archive_path):
+            raise ValueError("Invalid upload target")
+        # Check the live descriptor before the first write. Never truncate an existing file.
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "wb") as output:
+            current = os.fstat(fd)
+            if (
+                identity(fd) != (target.identity.device, target.identity.inode)
+                or not stat.S_ISREG(current.st_mode)
+                or current.st_size != 0
+                or current.st_nlink != 1
+            ):
+                raise ValueError("Invalid upload target")
+            yield output
 
     @classmethod
     def attach(cls, lifecycle: DatasetLifecycle, operation_id: str) -> ImportOperation:
@@ -242,13 +275,45 @@ class ImportOperation:
 
     def write_record(self, record: _Record) -> None:
         """Atomically flush a validated private record and its parent."""
-        temporary = self.directory / f"record.{uuid.uuid4().hex}.tmp"
-        with temporary.open("xb") as handle:
-            handle.write(record.model_dump_json().encode())
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, self.record_path)
-        _sync(self.directory)
+        remaining = memoryview(record.model_dump_json().encode())
+        temporary = f"record.{uuid.uuid4().hex}.tmp"
+        with claim_directory(self.directory) as dir_fd:
+            if identity(dir_fd) != (record.directory.device, record.directory.inode):
+                raise ValueError("Import ownership changed")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(temporary, flags, 0o600, dir_fd=dir_fd)
+
+            # Keep the inode pinned. A collision or a replacement of this
+            # private metadata name never grants authority over its occupant.
+            def owns_temp() -> bool:
+                entry = os.stat(temporary, dir_fd=dir_fd, follow_symlinks=False)
+                opened = os.fstat(fd)
+                return (
+                    stat.S_ISREG(entry.st_mode)
+                    and os.path.samestat(entry, opened)
+                    and entry.st_nlink == opened.st_nlink == 1
+                )
+
+            try:
+                while remaining:
+                    written = os.write(fd, remaining)
+                    if written <= 0:
+                        raise OSError("Incomplete import record write")
+                    remaining = remaining[written:]
+                os.fsync(fd)
+                if not owns_temp():
+                    raise ValueError("Import ownership changed")
+                os.replace(temporary, "record.json", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            except BaseException:
+                try:
+                    if owns_temp():
+                        os.unlink(temporary, dir_fd=dir_fd)
+                except OSError:
+                    pass  # Cleanup is best effort. Preserve the original failure.
+                raise
+            finally:
+                os.close(fd)
+            os.fsync(dir_fd)
 
     def _artifact(self, kind: Literal["upload", "shards", "staging"], path: Path) -> Artifact:
         return Artifact(
@@ -319,7 +384,7 @@ def _remove_artifact(artifact: Artifact, operation: ImportOperation) -> None:
     ):
         return
     if artifact.kind == "upload":
-        if path != operation.upload_path:
+        if path not in (operation.upload_path, operation.archive_path):
             return
     elif artifact.kind == "staging":
         if path.parent != root / "staging":
@@ -381,18 +446,40 @@ def _remove_artifact(artifact: Artifact, operation: ImportOperation) -> None:
         return
 
 
+def _unclosed_job(record: _Record) -> JobRecord | None:
+    """Return the last confirmed job for a live or not-yet-closed operation."""
+    job = record.job
+    if job is None or record.closed:
+        return job
+    state: Literal["queued", "running"] = (
+        "running" if job.state == "running" or job.started_at else "queued"
+    )
+    return job.model_copy(
+        update={
+            "state": state,
+            "progress": 0,
+            "report": None,
+            "error": None,
+            "completed_at": None,
+        }
+    )
+
+
 def recover_imports(
     lifecycle: DatasetLifecycle | None = None,
     repository: AppStateRepository | None = None,
+    *,
+    writer_timeout: float | None = None,
 ) -> list[JobRecord]:
     """Reconcile activation, then recover provably dead imports under writer lock.
 
     Call without other locks held. Lifecycle writer -> operation EX nonblocking
     -> short app-state transactions. Never wait on a live operation's lock.
+    Pass ``writer_timeout=0`` for nonblocking reconciliation.
     """
     lifecycle = lifecycle or DatasetLifecycle()
     repository = repository or AppStateRepository()
-    with lifecycle.writer_lock():
+    with lifecycle.writer_lock(timeout=writer_timeout):
         generation = lifecycle.recover_locked(repository, adopt_legacy=False)
         store = lifecycle.root / "imports"
         if not store.exists():
@@ -411,13 +498,16 @@ def recover_imports(
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    if record.job is not None:
-                        jobs.append(record.job)
+                    visible = _unclosed_job(record)
+                    if visible is not None:
+                        jobs.append(visible)
                     continue
                 # Re-read after acquiring authority: a live owner may have
                 # saved a later state between the first read and lock release.
                 record = operation.read_record()
+                fallback = None if record.closed else _unclosed_job(record)
                 committed = generation is not None and record.generation_id == generation.dataset.id
+                changed = not record.closed
                 if record.job is not None and (
                     record.job.state in {"queued", "running"}
                     or (committed and record.job.state != "succeeded")
@@ -431,8 +521,19 @@ def recover_imports(
                         else None
                     )
                     record.job.completed_at = record.job.completed_at or _now()
+                    changed = True
                 record.closed = True
-                operation.write_record(record)
+                # An earlier rename may have succeeded while its directory
+                # sync failed. Re-establish durability before removing files.
+                try:
+                    if changed:
+                        operation.write_record(record)
+                    else:
+                        _sync(operation.directory)
+                except (OSError, ValueError, RuntimeError):
+                    if fallback is not None:
+                        jobs.append(fallback)
+                    continue
                 # Durable terminal state precedes cleanup and blocks late workers.
                 for artifact in record.artifacts:
                     _remove_artifact(artifact, operation)
@@ -462,9 +563,11 @@ def load_jobs(lifecycle: DatasetLifecycle | None = None) -> list[JobRecord]:
             _identity(directory)
             fd = os.open(directory / "operation.lock", os.O_RDONLY | os.O_NOFOLLOW)
             operation = ImportOperation(lifecycle, directory.name, fd)
-            record = operation.read_record()
-            if record.job is not None:
-                jobs.append(record.job)
+            # A reader may never have seen the preceding queued/running state.
+            # Only recovery under the writer lock can confirm a terminal result.
+            visible = _unclosed_job(operation.read_record())
+            if visible is not None:
+                jobs.append(visible)
         except (OSError, ValueError, RuntimeError):
             continue
         finally:
@@ -529,6 +632,20 @@ def safe_report(report: dict[str, object]) -> dict[str, object]:
                 and math.isfinite(value)
                 and value >= 0
             }
+    archive = report.get("archive")
+    counts = safe.get("counts", {})
+    if isinstance(archive, dict) and isinstance(counts, dict):
+        included = archive.get("routes_included")
+        saved = archive.get("routes_saved")
+        if (
+            type(included) is bool
+            and type(saved) is int
+            and saved >= 0
+            and (included or saved == 0)
+            and saved <= counts.get("workouts", saved)
+            and saved <= counts.get("workout_routes", saved)
+        ):
+            safe["archive"] = {"routes_included": included, "routes_saved": saved}
     if "warnings" in report:
         safe["warnings"] = []
     return safe
