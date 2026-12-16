@@ -5,15 +5,25 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import {
   canonicalBase,
+  emptyNumeric,
   RequestLedger,
   panelExpectations,
+  restoreChecks,
+  restoreExpectations,
   settlePhase,
 } from "./performance-phase.mjs";
 import {
   capturePreviousCanvases,
+  chatRestoreNow,
   waitForRenderedPanels,
+  waitForRestoredChat,
 } from "./performance-render.mjs";
-import { browserReport, failureReport } from "./performance-report.mjs";
+import {
+  acceptTrial,
+  browserReport,
+  failureReport,
+  validateIdentity,
+} from "./performance-report.mjs";
 
 const { values: args } = parseArgs({
   options: {
@@ -25,6 +35,7 @@ const { values: args } = parseArgs({
     head: { type: "string" },
     harness: { type: "string" },
     "toggle-count": { type: "string", default: "1" },
+    "chat-resume": { type: "string" },
     channel: { type: "string" },
     review: { type: "string" },
   },
@@ -34,7 +45,12 @@ const qualifying = args.mode === "qualification";
 if (qualifying) {
   const review = JSON.parse(await readFile(args.review, "utf8"));
   assert.equal(review.status, "PASS", "independent-method-review-required");
-  assert.equal(review.protocol, "body-render-v1", "reviewed-protocol-required");
+  assert.equal(review.protocol, "body-render-v2", "reviewed-protocol-required");
+  assert.equal(
+    review.protocol_sha256,
+    args.harness,
+    "reviewed-protocol-required",
+  );
 }
 const base = canonicalBase(args.base);
 assert.ok(
@@ -43,12 +59,28 @@ assert.ok(
 );
 const toggleCount = Number(args["toggle-count"]);
 assert.ok([1, 8].includes(toggleCount), "declared-toggle-count");
+// Declared per tested build and never inferred. Validated before launch, so
+// every public receipt names a real identity.
+const chatResume = ["0", "1"].indexOf(args["chat-resume"]);
+const identity = validateIdentity({
+  mode: args.mode,
+  role: args.role,
+  chat_resume: chatResume,
+  production_head: args.head,
+  harness_sha256: args.harness,
+});
+assert.equal(
+  toggleCount,
+  args.role === "reference" ? 8 : 1,
+  "role-toggle-count",
+);
 const browser = await chromium.launch(
   args.channel ? { channel: args.channel } : {},
 );
 const trials = [];
 let blocked = 0;
 let stage = "start";
+let attempted = 0;
 let ledger;
 let page;
 let context;
@@ -65,6 +97,8 @@ const input = (page) =>
   page.locator('textarea[placeholder="Ask about your health data…"]:enabled');
 try {
   for (let trial = 0; trial < (qualifying ? 22 : 1); trial++) {
+    attempted = trial + 1;
+    stage = "start";
     context = await browser.newContext({
       viewport: { width: 390, height: 844 },
       serviceWorkers: "block",
@@ -179,6 +213,16 @@ try {
         return window.__benchCanvas.ready;
       })) - start;
     assert.ok((await page.locator("body").innerText()).includes(question));
+    // Private identity for a declared restore, taken after the timer. A build
+    // declared without restore needs none.
+    const saved = {
+      conversationId: response.request().postDataJSON()?.conversation_id,
+      turnId: answer.metadata.turn_id,
+      question,
+      generation: args.generation,
+      data: answer.data,
+    };
+    const restoring = restoreExpectations(chatResume, saved);
     await ledger.drain();
     ledger.assertNormal();
 
@@ -230,15 +274,43 @@ try {
     ledger.assertNormal();
 
     stage = "cached_chat";
-    ledger.begin("cached_chat", []);
+    const chat = ledger.begin("cached_chat", restoring, {
+      restore: chatResume === 1,
+    });
     const chatStart = await page.evaluate(() => performance.now());
     await page.getByRole("button", { name: "Chat", exact: true }).click();
     const actionReturnEpoch = Date.now();
     await input(page).waitFor({ state: "visible" });
     const cachedChat = (await frames(page)) - chatStart;
     const diagnostic = await page.evaluate(() => window.__ttiChatDiagnostic);
+    // After the timer, ordered body checks and the visible transcript run
+    // together. The first failure rejects, and the ledger close in cleanup
+    // rejects any read still pending.
+    if (chatResume)
+      await Promise.all([
+        (async () => {
+          for (const [index, [criterion, holds]] of restoreChecks.entries())
+            assert.ok(holds(await chat.read(index + 1), saved), criterion);
+        })(),
+        waitForRestoredChat(page, question).then((state) =>
+          assert.equal(state, "restored", "chat-resume-transcript"),
+        ),
+      ]);
     await ledger.drain();
     ledger.assertNormal();
+    chat.assertComplete();
+    // Recheck after drain. A declared restore must still show its answer. A
+    // build without restore shows no transcript and reads no saved turns.
+    const shown = await chatRestoreNow(page, question);
+    assert.ok(
+      chatResume
+        ? shown === "restored"
+        : ["absent", "empty"].includes(shown) &&
+            !ledger.rows.some(
+              (row) => row.epoch === chat.epoch && row.restore === "turns",
+            ),
+      chatResume ? "chat-resume-transcript" : "chat-resume-undeclared",
+    );
     stage = "cached_dashboard";
     await capturePreviousCanvases(page);
     const remount = ledger.begin(
@@ -260,6 +332,7 @@ try {
     );
     await ledger.drain();
     ledger.assertNormal();
+    stage = "trial_checks";
     assert.deepEqual(pageErrors, []);
     assert.equal(blocked, 0, "external-request");
     const counters = await (
@@ -277,7 +350,7 @@ try {
           volume_response_plus_two_frames_ms: volumeReady,
         }
       : {};
-    trials.push({
+    const row = {
       ordinal: trial + 1,
       retained: !qualifying || trial >= 2,
       metrics,
@@ -285,11 +358,13 @@ try {
         mount: ledger.phaseRows(mount).length,
         toggle: ledger.phaseRows(toggle).length,
         scope: ledger.phaseRows(scoped).length,
-        cached_chat: 0,
+        cached_chat: ledger
+          .phaseRows(chat)
+          .filter((request) => request.panel).length,
         cached_dashboard: ledger.phaseRows(remount).length,
       },
       errors: ledger.numeric(),
-    });
+    };
     await writeFile(
       join(args.private, `trial-${trial + 1}-private.json`),
       JSON.stringify(
@@ -300,35 +375,25 @@ try {
           diagnostic,
           action_return_epoch_ms: actionReturnEpoch,
           provider_counters: counters,
-          phase_counts: {
-            mount: ledger.phaseRows(mount).length,
-            toggle: ledger.phaseRows(toggle).length,
-            scope: ledger.phaseRows(scoped).length,
-            cached_dashboard: ledger.phaseRows(remount).length,
-          },
+          phase_counts: row.phase_requests,
         },
         null,
         2,
       ),
     );
+    // Validation precedes close, so a failure keeps its stage and ledger.
+    stage = "report";
+    acceptTrial(trials, row, identity, ledger);
+    ledger = null;
     await writeFile(
       join(args.private, "raw-numeric-trials.json"),
       JSON.stringify(trials, null, 2),
     );
-    ledger.close();
-    ledger = null;
     await context.close();
     context = null;
   }
-  const report = browserReport(
-    {
-      mode: args.mode,
-      role: args.role,
-      production_head: args.head,
-      harness_sha256: args.harness,
-    },
-    trials,
-  );
+  stage = "report";
+  const report = browserReport(identity, trials);
   await writeFile(
     join(args.private, "public-summary.json"),
     JSON.stringify(report, null, 2),
@@ -342,25 +407,6 @@ try {
     }),
   );
 } catch (error) {
-  if (ledger)
-    await writeFile(
-      join(args.private, "public-failure.json"),
-      JSON.stringify(
-        failureReport(
-          {
-            mode: args.mode,
-            role: args.role,
-            production_head: args.head,
-            harness_sha256: args.harness,
-          },
-          stage,
-          trials,
-          ledger.numeric(),
-        ),
-        null,
-        2,
-      ),
-    );
   await writeFile(
     join(args.private, "failure-private.json"),
     JSON.stringify(
@@ -377,6 +423,20 @@ try {
   );
   console.error(JSON.stringify({ failed_stage: stage }));
   process.exitCode = 1;
+  // Identity was validated before launch. An attempted trial without a ledger
+  // has observed no request. After close, a report failure names the last
+  // accepted trial and its own ledger instead of inventing another trial.
+  const errors =
+    ledger?.numeric() ??
+    (attempted === trials.length ? trials.at(-1).errors : emptyNumeric());
+  await writeFile(
+    join(args.private, "public-failure.json"),
+    JSON.stringify(
+      failureReport(identity, stage, trials, errors, attempted),
+      null,
+      2,
+    ),
+  );
 } finally {
   ledger?.close();
   await context?.close();

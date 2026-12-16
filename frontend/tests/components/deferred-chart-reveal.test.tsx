@@ -41,6 +41,7 @@ it('shows the resolved first chart on the next update without waiting for a fall
     flushSync(() => root.unmount())
     host.remove()
     vi.useRealTimers()
-    environment.IS_REACT_ACT_ENVIRONMENT = previous
+    if (previous === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT
+    else environment.IS_REACT_ACT_ENVIRONMENT = previous
   }
 })

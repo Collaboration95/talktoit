@@ -5,6 +5,8 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import os
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -107,13 +109,60 @@ def test_environment_discards_user_configuration_and_credentials(tmp_path, monke
     assert env["TTI_INGEST_FALLBACK_LEGACY"] == "0"
 
 
+def test_environment_isolates_child_home_and_disables_user_site(tmp_path, monkeypatch):
+    trial_dir = tmp_path / "trial"
+    trial_dir.mkdir()
+    trial_link = tmp_path / "trial-link"
+    trial_link.symlink_to(trial_dir, target_is_directory=True)
+    expected_home = trial_dir.resolve()
+    for key, value in (
+        ("HOME", "/synthetic/hostile-home"),
+        ("PYTHONUSERBASE", "/synthetic/hostile-userbase"),
+        ("PYTHONNOUSERSITE", "0"),
+        ("PYTHONPATH", "/synthetic/hostile-pythonpath"),
+    ):
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("LANG", "C.UTF-8")
+
+    env = isolated_environment(trial_link)
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, site; from pathlib import Path; "
+                "print(json.dumps({'home': str(Path.home()), 'user_site': site.ENABLE_USER_SITE}))"
+            ),
+        ],
+        cwd=expected_home,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    observed = json.loads(child.stdout)
+
+    assert observed["home"] == str(expected_home)
+    assert observed["user_site"] is False
+    assert env["HOME"] == str(expected_home)
+    assert env["PYTHONNOUSERSITE"] == "1"
+    assert env.get("PATH") == os.environ.get("PATH")
+    assert env["LANG"] == "C.UTF-8"
+    assert "hostile" not in json.dumps(env)
+
+
 def test_published_models_reject_rows_questions_sql_paths():
     metric = Measurement(name="query_latest_warm", unit="ms", summary=summarize([1, 2, 9]))
+
+    def rejected(changes: dict[str, object]) -> list[tuple[str, tuple[int | str, ...]]]:
+        with pytest.raises(ValidationError) as error:
+            Measurement.model_validate({**metric.model_dump(), **changes})
+        return [(item["type"], item["loc"]) for item in error.value.errors()]
+
     for field in ("rows", "question", "sql", "path", "error", "payload"):
-        with pytest.raises(ValidationError):
-            Measurement.model_validate({**metric.model_dump(), field: "PRIVATE_SENTINEL"})
-    with pytest.raises(ValidationError):
-        Measurement(name="/private/query SELECT health", unit="ms", summary=summarize([1]))
+        assert rejected({field: "PRIVATE_SENTINEL"}) == [("extra_forbidden", (field,))]
+    assert rejected({"name": "/private/query SELECT health"}) == [("literal_error", ("name",))]
     assert "PRIVATE" not in metric.model_dump_json()
 
 

@@ -44,7 +44,7 @@ def _create_scoped_view(body: SavedViewCreate, repo: AppStateRepository) -> str:
 
 
 @router.get("")
-async def list_saved_views(
+def list_saved_views(
     repo: AppStateRepository = Depends(get_app_state_repository),
 ) -> list[dict[str, object]]:
     """List local saved dashboard scopes."""

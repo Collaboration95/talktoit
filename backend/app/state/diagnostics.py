@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
+import statistics
 import threading
 import time
 import uuid
@@ -22,7 +24,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.state.app_state import SQLITE_BUSY_TIMEOUT_MS, default_state_path
+from app.state.app_state import default_state_path, open_state_connection
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +194,21 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _normalize_duration(value: object, *, round_digits: int | None = None) -> float | None:
+    """Return a finite nonnegative duration in ms, or None when untimed or invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        numeric = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(numeric) or numeric < 0:
+        return None
+    if round_digits is not None:
+        numeric = round(numeric, round_digits)
+    return 0.0 if numeric == 0 else numeric
+
+
 def _validate_event(
     category: str,
     name: str,
@@ -252,19 +269,10 @@ class DiagnosticsRepository:
         if conn is not None:
             yield conn
             return
-        conn = sqlite3.connect(self.path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
-        conn.row_factory = sqlite3.Row
         # Diagnostics share the app-state file with concurrent dashboard-panel and
-        # chat writes; WAL + busy_timeout prevent ``database is locked`` failures.
-        # See ``app.state.app_state._connection`` for the same policy.
-        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+        # chat writes, so they open through the same WAL + busy_timeout policy.
+        with open_state_connection(self.path) as owned:
+            yield owned
 
     def migrate(self) -> None:
         """Ensure the events table exists; idempotent alongside app-state v7."""
@@ -303,8 +311,7 @@ class DiagnosticsRepository:
         meta = dict(meta or {})
         _validate_event(category, name, status, meta)
         clean_counts = {str(k): int(v) for k, v in (counts or {}).items()}
-        if duration_ms is not None:
-            duration_ms = round(float(duration_ms), 3)
+        clean_duration = _normalize_duration(duration_ms, round_digits=3)
         event_id = f"de_{uuid.uuid4().hex}"
         self._ensure_ready()
         with self._connection() as conn:
@@ -319,7 +326,7 @@ class DiagnosticsRepository:
                     category,
                     name,
                     status,
-                    duration_ms,
+                    clean_duration,
                     json.dumps(clean_counts, sort_keys=True),
                     json.dumps(meta, sort_keys=True),
                     _now(),
@@ -346,7 +353,7 @@ class DiagnosticsRepository:
                         event["category"],
                         event["name"],
                         event["status"],
-                        event["duration_ms"],
+                        _normalize_duration(event["duration_ms"]),
                         event["counts_json"],
                         event["meta_json"],
                         event["created_at"],
@@ -430,9 +437,9 @@ class DiagnosticsRepository:
                 "SELECT category, duration_ms FROM diagnostics_events "
                 "WHERE duration_ms IS NOT NULL ORDER BY category, duration_ms"
             ).fetchall():
-                durations_by_category.setdefault(str(row["category"]), []).append(
-                    float(row["duration_ms"])
-                )
+                duration = _normalize_duration(row["duration_ms"])
+                if duration is not None:
+                    durations_by_category.setdefault(str(row["category"]), []).append(duration)
 
             # Cache introspection touches only the chat category's JSON.
             cache_outcomes: dict[str, int] = {}
@@ -460,9 +467,7 @@ class DiagnosticsRepository:
             durations = durations_by_category.get(category, [])
             summary[category] = {
                 "count": count,
-                "mean_duration_ms": (
-                    round(sum(durations) / len(durations), 3) if durations else None
-                ),
+                "mean_duration_ms": round(statistics.mean(durations), 3) if durations else None,
                 "p95_duration_ms": _p95(durations),
             }
         total = sum(counts_by_category.values())
@@ -493,7 +498,7 @@ class DiagnosticsRepository:
             category=str(row["category"]),
             name=str(row["name"]),
             status=str(row["status"]),
-            duration_ms=row["duration_ms"],
+            duration_ms=_normalize_duration(row["duration_ms"]),
             counts=json.loads(row["counts_json"]),
             meta=json.loads(row["meta_json"]),
             created_at=str(row["created_at"]),
@@ -501,11 +506,11 @@ class DiagnosticsRepository:
 
 
 def _p95(durations: Sequence[float]) -> float | None:
-    """Return the 95th percentile of a sorted duration list, or None."""
+    """Return the nearest-rank 95th percentile of a sorted duration list, or None."""
     if not durations:
         return None
-    index = max(0, int(0.95 * len(durations)) - 1)
-    return round(durations[min(index, len(durations) - 1)], 3)
+    index = math.ceil(0.95 * len(durations)) - 1
+    return round(durations[index], 3)
 
 
 class DiagnosticsBuffer:
@@ -537,8 +542,7 @@ class DiagnosticsBuffer:
         meta = dict(meta or {})
         _validate_event(category, name, status, meta)
         clean_counts = {str(k): int(v) for k, v in (counts or {}).items()}
-        if duration_ms is not None:
-            duration_ms = round(float(duration_ms), 3)
+        clean_duration = _normalize_duration(duration_ms, round_digits=3)
         event_id = f"de_{uuid.uuid4().hex}"
         self._events.append(
             {
@@ -546,7 +550,7 @@ class DiagnosticsBuffer:
                 "category": category,
                 "name": name,
                 "status": status,
-                "duration_ms": duration_ms,
+                "duration_ms": clean_duration,
                 "counts_json": json.dumps(clean_counts, sort_keys=True),
                 "meta_json": json.dumps(meta, sort_keys=True),
                 "created_at": _now(),

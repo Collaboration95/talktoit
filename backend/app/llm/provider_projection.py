@@ -56,6 +56,12 @@ def narration_projection(
         or payload.get("metric_label") == "Sleep"
     ):
         raise ValueError("Sleep questions and measurements must remain local")
+    if tool_name == "get_recent_workouts" or template_id == "recent_workouts":
+        raise ValueError("Recent workout lists must remain local")
+    if tool_name == "get_step_total" or template_id == "step_total":
+        raise ValueError("Step totals must remain local")
+    if tool_name == "get_metric_average" or template_id == "metric_average":
+        raise ValueError("Metric averages must remain local")
     facts = narration_facts(template_id or _TOOL_TEMPLATE_IDS.get(tool_name, ""), payload)
     return {
         "projection_version": NARRATION_PROJECTION_VERSION,

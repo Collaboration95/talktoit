@@ -1,0 +1,152 @@
+/* Scoped flat answer reading-surface primitives for Chat templates. */
+
+.tti-answer-card {
+  min-width: 0;
+  padding: 1rem;
+  background-color: #ffffff;
+  border: 1px solid #e5e4de;
+  border-radius: 14px;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .tti-answer-card {
+    padding: 1.25rem;
+  }
+}
+
+@container chat-main (max-width: 14rem) {
+  .tti-chat-trend-card {
+    padding: 0.75rem 0.375rem;
+  }
+}
+
+.tti-answer-title {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.375rem;
+  letter-spacing: -0.015em;
+  color: #171917;
+}
+
+.tti-answer-meta {
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  color: #5c615d;
+}
+
+.tti-chat-trend-scope {
+  text-wrap: balance;
+}
+
+.tti-answer-body {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  color: #3f4440;
+}
+
+.tti-answer-caveat {
+  margin-top: 0.625rem;
+  border-top: 1px solid #ecebe6;
+  padding-top: 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  color: #5c615d;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .tti-answer-caveat {
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+  }
+}
+
+/* Workout 2x3 hairline metric grid (collapses cleanly on 320px / large text). */
+.tti-workout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 1rem;
+  row-gap: 0;
+}
+
+@container (max-width: 14rem) {
+  .tti-workout-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (min-width: 24rem) {
+  .tti-workout-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.tti-workout-cell {
+  min-width: 0;
+  border-top: 1px solid #ecebe6;
+  padding-block: 0.625rem;
+  overflow-wrap: anywhere;
+}
+
+/* Unboxed single-row answer footer on 390px and desktop; wraps cleanly at 320px / large text. */
+.tti-answer-footer {
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  container-name: answer-footer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.125rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: #5c615d;
+}
+
+.tti-answer-footer :is(button, summary) {
+  max-width: 100%;
+  text-align: left;
+}
+
+.tti-answer-footer-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.125rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tti-answer-copy-suffix {
+  display: none;
+}
+
+.tti-answer-footer .tti-answer-action {
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  letter-spacing: -0.01em;
+}
+
+@container answer-footer (min-width: 24rem) {
+  .tti-answer-footer,
+  .tti-answer-footer-actions {
+    column-gap: 1rem;
+  }
+
+  .tti-answer-footer .tti-answer-action {
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    letter-spacing: 0;
+  }
+}
+
+@container answer-footer (min-width: 28rem) {
+  .tti-answer-copy-suffix {
+    display: inline;
+  }
+}

@@ -7,7 +7,7 @@ import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, AsyncHTTPTransport, HTTPTransport, Response
 
 from app.main import create_app
 from app.state.app_state import AppStateRepository
@@ -263,3 +263,114 @@ async def test_empty_measurements_offer_local_recovery(question):
         client.chat.completions.create.assert_not_called()
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize(
+    "provider,field",
+    [("local", "base_url"), ("local", "litert_base_url"), ("groq", "litert_base_url")],
+)
+async def test_invalid_local_url_is_rejected_before_save_or_warmup(
+    settings_client, monkeypatch, provider, field
+):
+    from app.llm import provider_gateway
+
+    repo = AppStateRepository()
+    before = repo.get_provider_config()
+    warmup = MagicMock()
+    monkeypatch.setattr(provider_gateway, "get_gateway_for_config", warmup)
+    async with settings_client as client:
+        response = await client.put(
+            "/api/settings/provider",
+            json={"provider": provider, field: "http://user:decoy@localhost:9379/v1"},
+        )
+    assert response.status_code == 422
+    assert "loopback" in response.text and "decoy" not in response.text
+    assert repo.get_provider_config() == before
+    warmup.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [200, 307])
+async def test_owned_server_readiness_uses_the_effective_local_target(monkeypatch, status_code):
+    from app.cli import chat
+    from app.llm import litert
+    from app.state.diagnostics import DiagnosticsRepository
+
+    repo = AppStateRepository()
+    endpoint = "http://localhost:9455/custom/v1"
+    config = repo.set_provider_config(
+        {"provider": "local", "base_url": endpoint, "model": "chosen"}
+    )
+    assert config["litert_base_url"] != endpoint
+    probes = []
+
+    def respond(_transport, request):
+        probes.append(str(request.url))
+        return Response(
+            status_code, headers={"Location": "/unused"}, json={"data": [{"id": "chosen"}]}
+        )
+
+    monkeypatch.setenv("TTI_LOCAL_AUTOSTART", "1")
+    monkeypatch.setattr(litert, "status", lambda **kw: {"running": True, "ownership": "owned"})
+    monkeypatch.setattr(HTTPTransport, "handle_request", respond)
+    app = create_app()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        result = await client.post("/api/settings/llm/start")
+        assert result.status_code == 200 and not result.json()["started"]
+        assert result.json()["available"] is (status_code == 200)
+        chat._ensure_local_server(config)
+    events = DiagnosticsRepository().recent(limit=10, category="app")
+    startup = next(event for event in events if event.name == "litert_autostart")
+    assert startup.status == ("ok" if status_code == 200 else "degraded")
+    assert probes == [f"{endpoint}/models"] * 3
+
+
+async def test_invalid_saved_endpoint_keeps_http_and_cli_usable(monkeypatch, tmp_path, capsys):
+    from pathlib import Path
+
+    from app.cli import chat
+    from app.llm import litert
+    from tests.integration.test_dataset_crash_recovery import _child
+
+    monkeypatch.setenv("TTI_APP_STATE_PATH", str(tmp_path / "state.sqlite"))
+    monkeypatch.setenv("TTI_DB_PATH", str(tmp_path / "health.duckdb"))
+    _child(tmp_path, "import", Path(__file__).resolve().parents[1] / "fixtures" / "sample.xml")
+    repo = AppStateRepository()
+    saved = repo.set_provider_config(
+        {
+            "provider": "local",
+            "base_url": "http://[::1/decoy",
+            "litert_base_url": "http://decoy@localhost:9379/v1",
+        }
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid settings must not probe or start a server")
+
+    monkeypatch.setenv("TTI_LOCAL_AUTOSTART", "1")
+    monkeypatch.setattr(litert, "status", forbidden)
+    monkeypatch.setattr(HTTPTransport, "handle_request", forbidden)
+    monkeypatch.setattr(AsyncHTTPTransport, "handle_async_request", forbidden)
+    app = create_app()
+    question = "What could this mysterious thing mean?"
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        settings = await client.get("/api/settings")
+        health = await client.get("/api/settings/llm/health")
+        start = await client.post("/api/settings/llm/start")
+        assert not settings.json()["provider"]["litert_health"]["ok"]
+        assert not health.json()["status"]["available"]
+        assert start.status_code == 422
+        web = await client.post("/api/chat", json={"question": question})
+        cli = await chat._ask_question(question, local=True, cache_mode="fresh")
+        assert web.json()["data"]["reason"] == cli.data["reason"] == "provider_unavailable"
+        local = await client.post("/api/chat", json={"question": "Show my last run"})
+        assert local.json()["template_id"] == "workout_card"
+    assert repo.get_provider_config() == saved
+    assert all("decoy" not in r.text for r in (settings, health, start, web))
+    assert "decoy" not in cli.model_dump_json() + capsys.readouterr().err
+    assert app.state.provider_gateway.client.is_closed()

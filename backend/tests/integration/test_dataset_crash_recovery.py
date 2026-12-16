@@ -54,8 +54,10 @@ import asyncio, os, signal, sys
 from contextlib import contextmanager
 from app.db.dataset_lifecycle import DatasetLifecycle
 from app.ingest import run
+from app.llm import client as llm_client
 from app.state.app_state import AppStateRepository
 
+llm_client._env_loaded = True
 pointer_replaced = False
 def boundary(self, name):
     global pointer_replaced

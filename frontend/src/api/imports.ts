@@ -18,6 +18,10 @@ export interface ImportJob {
     counts?: Record<string, number>
     timing_seconds?: Record<string, number>
     warnings?: string[]
+    archive?: {
+      routes_included: boolean
+      routes_saved: number
+    }
   } | null
   error: string | null
   created_at: string
@@ -25,15 +29,26 @@ export interface ImportJob {
   completed_at: string | null
 }
 
-export async function startImport(file: File, signal?: AbortSignal): Promise<ImportJob> {
-  const filename = encodeURIComponent(file.name || 'export.xml')
-  // Fetch streams native File bodies without the duplex/HTTP2 requirements
-  // of a naked ReadableStream. jsdom needs the ArrayBuffer fallback.
-  const body = typeof file.stream === 'function' ? file : await file.arrayBuffer()
-  const response = await checkedFetch(`/api/imports?filename=${filename}`, {
+export function isZipExport(file: File): boolean {
+  return /\.zip$/i.test(file.name.trim())
+}
+
+export async function startImport(
+  file: File,
+  signal?: AbortSignal,
+  includeRoutes = false,
+): Promise<ImportJob> {
+  const zip = isZipExport(file)
+  const url = zip
+    ? `/api/imports?filename=export.zip${includeRoutes === true ? '&include_routes=true' : ''}`
+    : `/api/imports?filename=${encodeURIComponent(file.name || 'export.xml')}`
+  // Keep ZIPs as native File bodies, even in browsers without Blob.stream.
+  // Only the legacy XML path needs the jsdom ArrayBuffer fallback.
+  const body = zip || typeof file.stream === 'function' ? file : await file.arrayBuffer()
+  const response = await checkedFetch(url, {
     method: 'POST',
     ...(signal ? { signal } : {}),
-    headers: { 'Content-Type': file.type || 'application/xml' },
+    headers: { 'Content-Type': zip ? 'application/zip' : file.type || 'application/xml' },
     body,
   })
   return response.json() as Promise<ImportJob>

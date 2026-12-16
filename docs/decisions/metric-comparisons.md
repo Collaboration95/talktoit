@@ -8,8 +8,9 @@ medical or causal interpretation.
 ## Existing behavior and reusable contracts
 
 `metric_catalog.py` declares steps as `count`/sum, resting HR as `bpm`/average, and
-HRV SDNN as `ms`/average. `get_trend` reads non-null numeric values by Apple Health
-type, uses Asia/Singapore local dates, sums steps in each bucket, and averages
+HRV SDNN as `ms`/average. `get_trend` reads counted numeric values by Apple Health
+type (finite, zero or more, and in a recognized unit for these three per SPEC §2.3), uses Asia/Singapore
+local dates, sums steps in each bucket, and averages
 resting-HR/HRV observations in each bucket. It does not filter by source, so
 comparisons must use the same all-imported-source scope and must not silently pick a
 device or de-duplicate source rows.
@@ -31,9 +32,9 @@ Use these period values:
 
 | Metric | Period value | Unit | Observed day |
 | --- | --- | --- | --- |
-| Steps | Mean of the daily step sums over days with at least one numeric step record | `steps/day` | A local day with one or more non-null step rows; sum all those source values for that day first |
-| Resting HR | Arithmetic mean of all non-null resting-HR observations in the period | `bpm` | A local day with one or more non-null resting-HR rows |
-| HRV SDNN | Arithmetic mean of all non-null HRV SDNN observations in the period | `ms` | A local day with one or more non-null HRV rows |
+| Steps | Mean of the daily step sums over days with at least one counted step row | `steps/day` | A local day with one or more counted step rows. Sum all those source values for that day first |
+| Resting HR | Arithmetic mean of all counted resting-HR observations in the period | `bpm` | A local day with one or more counted resting-HR rows |
+| HRV SDNN | Arithmetic mean of all counted HRV SDNN observations in the period | `ms` | A local day with one or more counted HRV rows |
 
 Daily step sums use the existing trend's source-row sum. Averaging those daily sums
 over observed days avoids making an unequal-length period look larger only because
@@ -43,7 +44,7 @@ scaled by period length. Show observed and requested days beside each value so u
 can see coverage differences.
 
 Requested days are the inclusive calendar-day count in that period. Observed days
-count distinct local dates containing at least one non-null numeric row for that
+count distinct local dates containing at least one counted row for that
 metric. Missing days are never filled with zero. A true numeric zero remains a
 measurement and its day counts as observed. If a period has no observations, its
 value is null. If either side is null, delta is null and direction is neutral/flat;
@@ -121,9 +122,9 @@ workout comparison path for workout language.
    day coverage, prior coverage `0/y`, and null delta. Do not report +61 bpm.
 3. **No data on both sides:** both values and delta are null; both coverage counts
    are zero. Keep the comparison row and show missing values as `—`.
-4. **Measured zero:** if a step day has numeric rows summing to zero, it is an
+4. **Measured zero:** if a step day's counted rows sum to zero, it is an
    observed day and participates as zero in the mean. It is distinct from a day
-   with no step rows, which is missing.
+   with no step rows, or whose rows were all left out, which is missing.
 5. **Mixed metrics/sources:** a request may compare steps and HRV together. Each
    uses its own valid records and observed-day counts. All imported sources
    contribute; there is no source matching requirement between periods or metrics.
@@ -146,3 +147,33 @@ workout comparison path for workout language.
 
 Do not invent an HRV dashboard panel, normalize by a clinical range, infer causes,
 or describe a numeric change as a health outcome.
+
+## 2026-12-13 addendum — comparing this week or month with the previous one
+
+Accept “Compare resting heart rate this month vs last month” and “Compare my
+steps and HRV last week with this week”. As with explicit dates, `vs` or
+`versus` can signal the comparison alone, as in “HRV last week vs this week”.
+Require one `this` and one `last`, each followed by the same unit (`week` or
+`month`). Ask for clarification if either period is incomplete, the units
+differ, or the request adds another date range, an unsupported metric, a
+filter, a trend or a ranking.
+
+Use the latest imported Singapore date so the same export gives the same
+answer whenever it is opened. Without that date, ask for an import or two
+explicit date ranges. The current period runs from Monday or the first of
+the month through the imported date, inclusive. The previous period is the
+full preceding calendar week or month.
+
+Keep the existing `get_comparison` fields positional. The first named range
+fills `this_*`, the second fills `last_*`, and change is first minus second.
+For an import ending 10 June 2026, “last week with this week” puts 1–7 June
+2026 first and 8–10 June 2026 second. Label both ranges with their dates and
+years. Show observed and requested days for each metric so the reader can
+see unequal coverage. Keep the measurement rules above, without projecting a
+partial period or filling missing days.
+
+Workout totals follow the same ordering and date labels. A request for
+“last week vs this week” now starts with last week for both kinds of
+comparison. A partial month shows the actual cutoff date. Reject mixed
+activities and unsupported filters before the workout query runs so a
+request for running and cycling cannot silently report just one activity.

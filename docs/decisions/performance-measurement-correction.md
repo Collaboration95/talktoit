@@ -106,16 +106,18 @@ node --test scripts/browser-acceptance/performance-*.test.mjs
 node scripts/browser-acceptance/performance-self-test.mjs --historical-wait
 
 # One untimed functional scenario; build production frontend first.
+# A head with the Chat restore, bf07f41b or later, declares --chat-resume 1.
 uv run --directory backend python ../scripts/browser-acceptance/performance-run.py \
-  --production-head a0ac51b6a24442f669608f153efe5b0c98931051 \
-  --role main --toggle-count 1 --channel chrome --artifacts /tmp/tti-method-main-new
+  --production-head "$(git rev-parse HEAD)" \
+  --role main --toggle-count 1 --chat-resume 1 --channel chrome --artifacts /tmp/tti-method-main-new
+# The 859f reference predates the restore and declares --chat-resume 0.
 uv run --directory backend python ../scripts/browser-acceptance/performance-run.py \
   --source /tmp/tti-portfolio-reference-20261022 \
   --production-head 859f89a405499ecef024fb8dde127a5f3d7c2f77 \
-  --role reference --toggle-count 8 --channel chrome --artifacts /tmp/tti-method-reference-new
+  --role reference --toggle-count 8 --chat-resume 0 --channel chrome --artifacts /tmp/tti-method-reference-new
 ```
 
-`TTI_BROWSER_CHANNEL=chrome` selects Chrome for self-tests when desired; default Chromium is portable functional tooling. The controller's default is functional, one scenario and no published timings. **The authorized bounded qualification has now completed; do not repeat its confirmation population.** For a separately authorized future run, after the parent freezes H/protocol and explicitly releases the sole quiet window, use the same commands with `--mode qualification --method-review REVIEW.json` and fresh directories. That supplied receipt must contain `{"status":"PASS","protocol":"body-render-v1"}` and be tied by the parent's index to this method adjudication and pinned implementation. Fixed 2+20 counts cannot be lowered in qualification mode. Source/build/runtime/environment and final merged-head acceptance still require independent verification; the receipt flag is not acceptance authority.
+`TTI_BROWSER_CHANNEL=chrome` selects Chrome for self-tests when desired, and default Chromium is portable functional tooling. The controller's default is functional, one scenario and no published timings. **The authorized bounded qualification has now completed. Do not repeat its confirmation population.** For a separately authorized future run, after the parent freezes H/protocol and explicitly releases the sole quiet window, use the same commands with `--mode qualification --method-review REVIEW.json` and fresh directories. That supplied receipt must contain `{"status":"PASS","protocol":"body-render-v2"}` and a `protocol_sha256` equal to the run's method digest, and be tied by the parent's index to this method adjudication and pinned implementation. Fixed 2+20 counts cannot be lowered in qualification mode. Source/build/runtime/environment and final merged-head acceptance still require independent verification. The receipt flag is not acceptance authority.
 
 The natural confirmation uses the preserved original contention helper (`production_helpers` digest in the equivalence artifact), with a fresh output/app-state directory and the same parity-verified source corpus. Any wrapper must preserve that kernel and source-specific generation mapping; it is a separate quiet followup, not implemented by replacing it with this browser driver.
 
@@ -136,3 +138,37 @@ commit adds only documents/evidence; it changes neither production nor the froze
 six-file driver. Final required exact-head CI, source/group composition and
 independent actual-main gate acceptance remain pending. No issue closes on this
 bounded measurement PASS.
+
+## Chat resume amendment
+
+Production heads from `bf07f41b` onward restore the remembered Chat when its
+tab returns. That restore reads the conversation list, then `GET /api/status`,
+then the saved turns. The body-render-v1 driver hardcoded zero cached Chat
+requests, so such a head failed reconciliation after the trial under the
+wrong stage.
+
+The R3 acceptance, the 8006620 freeze, its digests and the completed
+qualification results above are dated `body-render-v1` records. They remain
+untouched historical evidence and are not acceptance for `body-render-v2`.
+
+Protocol `body-render-v2` takes a required `--chat-resume` declaration for the
+tested build. It is never inferred from role or observed requests. With 1, the
+first chart's conversation and turn IDs are kept privately after its timer.
+Cached Chat must then read the list, status and this chat's saved turns once
+each and in order. Each body must match this chat, the current import and the
+first answer, including its trend data. There must be one Chat section showing
+only that expanded answer with a single matching visible drawn chart canvas,
+and no alert, notice, recovery text or read-only region. With 0, cached Chat
+may read no status or saved turns, duplicate Chat sections fail as mismatch,
+pending/checking/failure states are rejected, and the Chat section must be
+absent or empty. `ChatView` is identical on `a0ac51b6a24442f669608f153efe5b0c98931051`
+and `859f89a405499ecef024fb8dde127a5f3d7c2f77`; its conversation list read runs
+on a 200 ms timer that can be cancelled on unmount before the request fires, so
+legacy cached Chat does not require a list read. The cached Chat timer is
+unchanged and every check runs after it.
+
+Each trial must match exact phase and endpoint counts before its ledger
+closes. A mismatch fails as stage `report` with a public receipt naming the
+attempted trial. Role and toggle count pair as main 1 and reference 8, and
+qualification needs a PASS review of this exact v2 digest before import. No
+new functional, qualification or method review result is claimed here.

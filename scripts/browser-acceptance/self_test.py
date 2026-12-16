@@ -5,6 +5,8 @@ import os
 import socket
 import tempfile
 from pathlib import Path
+from typing import cast
+from unittest.mock import Mock
 
 from safety import install
 
@@ -15,13 +17,21 @@ def main() -> None:
         private = Path(temporary)
         os.environ["TTI_ACCEPTANCE_PRIVATE"] = temporary
         install()
+        import openai
+
         from app.llm import client
         from app.llm.provider_gateway import ProviderGateway, ProviderUnavailableError
 
-        assert client._env_loaded
-        assert not ProviderGateway.permits(object(), "planning")
+        # Verify safety.install() marks the private dotenv guard before app imports.
+        assert client._env_loaded  # pyright: ignore[reportPrivateUsage]
+        gateway = ProviderGateway(
+            cast(openai.AsyncOpenAI, Mock(spec=openai.AsyncOpenAI)),
+            mode="remote_planning",
+            provider="groq",
+        )
+        assert not gateway.permits("planning")
         try:
-            asyncio.run(ProviderGateway.complete(object(), "planning", []))
+            asyncio.run(gateway.complete("planning", []))
         except ProviderUnavailableError:
             pass
         else:

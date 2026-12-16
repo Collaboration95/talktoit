@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
+from app.models.route_contract import (
+    normalize_elapsed_s,
+    normalize_track_distance_m,
+    validate_segment_starts,
+)
 from app.models.templates import GpsRoute
+
+
+def _finite_non_negative_float(value: float | None) -> float | None:
+    """Keep finite non-negative readings (normalizing -0.0); map malformed values to None."""
+    if value is None or not math.isfinite(value) or value < 0:
+        return None
+    return 0.0 if value == 0.0 else value
+
+
+def _non_negative_int(value: int | None) -> int | None:
+    """Keep non-negative integer readings; map negative values to None."""
+    if value is None or value < 0:
+        return None
+    return value
 
 
 class ActivityRingDay(BaseModel):
@@ -19,6 +39,22 @@ class ActivityRingDay(BaseModel):
     exercise_goal_min: float | None
     stand_hours: int | None
     stand_goal_hours: int | None
+
+    @field_validator(
+        "energy_kj",
+        "energy_goal_kj",
+        "exercise_min",
+        "exercise_goal_min",
+        mode="after",
+    )
+    @classmethod
+    def _sanitize_float_fields(cls, value: float | None) -> float | None:
+        return _finite_non_negative_float(value)
+
+    @field_validator("stand_hours", "stand_goal_hours", mode="after")
+    @classmethod
+    def _sanitize_int_fields(cls, value: int | None) -> int | None:
+        return _non_negative_int(value)
 
 
 class DashboardResource(BaseModel):
@@ -59,6 +95,23 @@ class WorkoutSummary(BaseModel):
     energy_burned_kj: float | None
     source_name: str
     fingerprint: str
+    has_saved_route: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class WorkoutFilters(BaseModel):
+    """First-page choices for the date window, with counts across all pages.
+
+    Activity counts and all_activities honor only the selected source. The total
+    honors both filters. Both totals include sessions beyond the option limits.
+    """
+
+    activity_counts: dict[str, int]
+    sources: list[str]
+    total: int = Field(ge=0)
+    all_activities: int = Field(ge=0)
+    truncated: bool
 
 
 class WorkoutsResponse(DashboardResponse):
@@ -68,6 +121,7 @@ class WorkoutsResponse(DashboardResponse):
     next_cursor: str | None = None
     effective_start: str | None = None
     effective_end: str | None = None
+    filters: WorkoutFilters | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TrendPoint(BaseModel):
@@ -86,6 +140,18 @@ class TrendResponse(DashboardResponse):
     series: list[TrendPoint]
 
 
+class TrainingVolumeMeasured(BaseModel):
+    """Number of distinct workouts contributing to each metric.
+
+    Recorded zeros count. Missing readings and unsupported units are excluded.
+    A zero count means the corresponding 0.0 aggregate is an empty sum.
+    """
+
+    duration_minutes: int = Field(ge=0)
+    distance_meters: int = Field(ge=0)
+    energy_kj: int = Field(ge=0)
+
+
 class TrainingVolumeTotals(BaseModel):
     """Aggregate training facts for the selected dashboard scope."""
 
@@ -93,6 +159,7 @@ class TrainingVolumeTotals(BaseModel):
     duration_minutes: float
     distance_meters: float
     energy_kj: float
+    measured: TrainingVolumeMeasured
 
 
 class TrainingVolumeBucket(BaseModel):
@@ -103,6 +170,7 @@ class TrainingVolumeBucket(BaseModel):
     duration_minutes: float
     distance_meters: float
     energy_kj: float
+    measured: TrainingVolumeMeasured
 
 
 class TrainingVolumeActivity(BaseModel):
@@ -113,6 +181,7 @@ class TrainingVolumeActivity(BaseModel):
     duration_minutes: float
     distance_meters: float
     energy_kj: float
+    measured: TrainingVolumeMeasured
 
 
 class TrainingVolumeResponse(DashboardResponse):
@@ -162,7 +231,7 @@ class KeyValuePair(BaseModel):
 class WorkoutRouteState(BaseModel):
     """Safe route availability state; never includes an on-disk path."""
 
-    state: Literal["available", "missing", "invalid"]
+    state: Literal["available", "missing", "invalid", "excluded"]
     message: str
 
 
@@ -201,6 +270,54 @@ class WorkoutDetail(DashboardResponse):
     elevation_ascent_meters: float | None
     source_name: str
     gps_route: GpsRoute | None = None
+    route_elevations_m: list[float] | None = None
+    route_elapsed_s: list[float] | None = None
+    # Sample indices that begin each later recorded part; omitted for one part.
+    route_segment_starts: list[int] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Cumulative full recorded-polyline metres at each sample; only for sampled routes.
+    route_track_distance_m: list[float] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     metadata: list[KeyValuePair] = Field(default_factory=list)
     route: WorkoutRouteState
     route_summary: WorkoutRouteSummary | None = None
+
+    @field_validator("route_elapsed_s", mode="before")
+    @classmethod
+    def _normalize_route_elapsed_s(cls, value: object, info: ValidationInfo) -> list[float] | None:
+        """Discard timing that does not align with the 2D route."""
+        gps_route = info.data.get("gps_route")
+        if value is None or not isinstance(gps_route, GpsRoute):
+            return None
+        coords = gps_route.coordinates
+        if not all(len(point) == 2 for point in coords):
+            return None
+        return normalize_elapsed_s(value, len(coords))
+
+    @field_validator("route_segment_starts", mode="before")
+    @classmethod
+    def _validate_route_segment_starts(
+        cls, value: object, info: ValidationInfo
+    ) -> list[int] | None:
+        """Reject part starts that do not index the route, instead of joining its parts."""
+        gps_route = info.data.get("gps_route")
+        if value is None or not isinstance(gps_route, GpsRoute):
+            return None
+        starts = validate_segment_starts(value, len(gps_route.coordinates))
+        return None if starts is None else list(starts)
+
+    @field_validator("route_track_distance_m", mode="before")
+    @classmethod
+    def _normalize_route_track_distance_m(
+        cls, value: object, info: ValidationInfo
+    ) -> list[float] | None:
+        """Drop track distances that are inconsistent with the sampled route and its parts."""
+        gps_route = info.data.get("gps_route")
+        if value is None or not isinstance(gps_route, GpsRoute):
+            return None
+        distances = normalize_track_distance_m(
+            value, gps_route.coordinates, info.data.get("route_segment_starts")
+        )
+        return None if distances is None else list(distances)

@@ -35,9 +35,10 @@ def imported(tmp_path, monkeypatch, request):
         ("DistanceWalkingRunning", "missing"),
         ("DistanceCycling", "0"),
     ]:
+        unit_attr = 'unit="kJ" ' if kind == "ActiveEnergyBurned" else ""
         rows.append(
             f'<Record type="HKQuantityTypeIdentifier{kind}" sourceName="Synthetic" '
-            'startDate="2026-06-01 12:00:00 +0800" endDate="2026-06-01 12:01:00 +0800" '
+            f'{unit_attr}startDate="2026-06-01 12:00:00 +0800" endDate="2026-06-01 12:01:00 +0800" '
             f'value="{value}"/>'
         )
     for start, end, label in [
@@ -81,10 +82,9 @@ async def test_imported_metric_states_distinguish_malformed_zero_and_category(
 ):
     app, _repo, _active = imported
     with dataset_snapshot() as snapshot:
-        numeric = snapshot.connection.execute(
+        assert snapshot.connection.execute(
             "SELECT COUNT(value) FROM records WHERE type = 'HKQuantityTypeIdentifierStepCount'"
-        ).fetchone()[0]
-        assert numeric == numeric_count
+        ).fetchone() == (numeric_count,)
         assert snapshot.connection.execute(
             "SELECT COUNT(value), COUNT(text_value) FROM records "
             "WHERE type = 'HKCategoryTypeIdentifierSleepAnalysis'"
@@ -99,7 +99,7 @@ async def test_imported_metric_states_distinguish_malformed_zero_and_category(
             assert states[metric] == flags[metric]["state"] == expected
         assert states["distance"] == flags["distance"]["state"] == "available"
         assert states["sleep"] == flags["sleep"]["state"] == "available"
-        if numeric:
+        if numeric_count:
             response = await client.post(
                 "/api/chat", json={"question": "Show my steps trend this year"}
             )
@@ -181,6 +181,7 @@ async def test_persisted_v6_sleep_answers_cannot_bypass_new_planning(
         template_id=template, data=data, narrative="June coverage: 3 hours"
     ).model_dump_json()
     identity = cache_keys.generation_identity(repo.get_provider_config())
+    old_turn_id: str | None = None
     if cache_path == "semantic":
         conversation = repo.create_conversation("Legacy sleep", active.id)
         old_turn_id = repo.add_completed_turn(
@@ -196,7 +197,8 @@ async def test_persisted_v6_sleep_answers_cannot_bypass_new_planning(
             )
         repo.put_cached_response(key, active.id, encoded, canonical_plan=old_plan)
     # Reopen the repository/app to prove this is durable state, not a process cache.
-    assert AppStateRepository().get_active().id == active.id
+    reopened = AppStateRepository().get_active()
+    assert reopened is not None and reopened.id == active.id
     restarted = create_app()
     restarted.dependency_overrides[_get_gateway] = app.dependency_overrides[_get_gateway]
     async with AsyncClient(
@@ -205,11 +207,13 @@ async def test_persisted_v6_sleep_answers_cannot_bypass_new_planning(
         result = await client.post("/api/chat", json={"question": question})
     headless = await cli._ask_question(question)
     assert result.status_code == 200
-    assert result.json()["template_id"] == headless.template_id == "fallback"
-    assert result.json()["data"]["reason"] == headless.data["reason"] == reason
-    assert result.json()["metadata"]["provenance"] not in {"cached", "semantic_cached"}
+    body = result.json()
+    assert body["template_id"] == headless.template_id == "fallback"
+    assert body["data"] == headless.data and headless.data["reason"] == reason
+    assert body["metadata"]["provenance"] not in {"cached", "semantic_cached"}
     assert headless.metadata.provenance not in {"cached", "semantic_cached"}
     if cache_path == "semantic":
+        assert old_turn_id is not None
         assert (
             json.loads(repo.get_turn(old_turn_id)["response_json"])["template_id"] == "trend_chart"
         )

@@ -86,14 +86,23 @@ def test_metric_comparison_does_not_create_a_workout_comparison_plan(
 ) -> None:
     plan = plan_local_question("Compare resting heart rate this month vs last month", profile)
     assert plan is not None
-    assert plan["tool_name"] == "get_fallback_answer"
-    assert plan["arguments"]["reason"] == "clarification_needed"
-    assert "two complete date ranges" in plan["arguments"]["text"]
+    assert plan["tool_name"] == "get_comparison"
+    args = plan["arguments"]
+    assert args["metric_ids"] == ["resting_hr"]
+    assert "activity_type" not in args
+    assert (args["this_start"], args["this_end"], args["last_start"], args["last_end"]) == (
+        "2026-06-01",
+        "2026-06-30",
+        "2026-05-01",
+        "2026-05-31",
+    )
+    assert args["this_label"] == "1 Jun 2026 to 30 Jun 2026"
+    assert args["last_label"] == "1 May 2026 to 31 May 2026"
 
 
 @pytest.mark.parametrize(
     "question",
-    ["Top runs by pace", "Compare resting heart rate this month vs last month"],
+    ["Top runs by pace", "Compare active energy this month vs last month"],
 )
 async def test_unsupported_intent_returns_an_honest_terminal_response(
     profile: DataProfile, question: str
@@ -116,7 +125,8 @@ async def test_unsupported_intent_returns_an_honest_terminal_response(
         assert response.metadata.provenance == "fallback"
         if question.startswith("Compare"):
             assert response.data["reason"] == "clarification_needed"
-            assert "two complete date ranges" in response.data["text"]
+            text = (response.data["text"] or "").casefold()
+            assert all(metric in text for metric in ("steps", "resting hr", "hrv"))
         else:
             assert response.data["reason"] == "unsupported"
             assert "not supported" in (response.data["text"] or "").casefold()

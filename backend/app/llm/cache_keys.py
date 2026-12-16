@@ -8,25 +8,41 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-CACHE_KEY_VERSION = "chat-cache-v8"
+CACHE_KEY_VERSION = "chat-cache-v27"
 """Bump when a local fact, formatter, privacy, or response contract changes."""
 SNAPSHOT_CONTRACT = "leased-generation-v1"
+PLANNER_CONTRACT = "typed-plan-v9"
+# Older plans may have discarded explicit time windows, metrics or grouping.
 
 
-def snapshot_plan(plan: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Mark persisted intent as produced under the leased generation contract."""
-    return {**plan, "snapshot_contract": SNAPSHOT_CONTRACT} if plan is not None else None
+def snapshot_plan(
+    plan: Mapping[str, Any] | None, *, generation_id: str | None = None
+) -> dict[str, Any] | None:
+    """Bind a saved intent to the planner and, for answer reuse, its provider."""
+    if plan is None:
+        return None
+    return {
+        **plan,
+        "snapshot_contract": SNAPSHOT_CONTRACT,
+        "planner_contract": PLANNER_CONTRACT,
+        "generation_id": generation_id,
+    }
 
 
-def trusted_snapshot_plan(raw: object) -> bool:
-    """Reject pre-snapshot semantic history without deleting independent history."""
+def trusted_snapshot_plan(raw: object, *, generation_id: str | None = None) -> bool:
+    """Allow a follow-up to edit a trusted plan, but only replay matching answers."""
     if not isinstance(raw, str):
         return False
     try:
         plan = json.loads(raw)
     except (ValueError, TypeError):
         return False
-    return isinstance(plan, dict) and plan.get("snapshot_contract") == SNAPSHOT_CONTRACT
+    return (
+        isinstance(plan, dict)
+        and plan.get("snapshot_contract") == SNAPSHOT_CONTRACT
+        and plan.get("planner_contract") == PLANNER_CONTRACT
+        and (generation_id is None or plan.get("generation_id") == generation_id)
+    )
 
 
 def matches_managed_database(database_path: Path, managed_database_path: Path) -> bool:
@@ -42,11 +58,14 @@ def matches_managed_database(database_path: Path, managed_database_path: Path) -
 
 
 def generation_identity(config: Mapping[str, object]) -> str:
-    """Return a stable effective provider identity for answer-cache isolation."""
-    return ":".join(
+    """Bind history reuse to the fact version and settings without storing model names or URLs."""
+    fields = [
         str(config.get(key, ""))
         for key in ("provider", "mode", "model", "base_url", "litert_model", "litert_base_url")
-    )
+    ]
+    # History survives a cache clear, so its fingerprint must also expire on fact changes.
+    material = json.dumps([CACHE_KEY_VERSION, fields], separators=(",", ":"))
+    return hashlib.sha256(material.encode()).hexdigest()
 
 
 def build_cache_key(
@@ -66,7 +85,7 @@ def build_cache_key(
         "timezone": "Asia/Singapore",
         "response_contract": "chat-v1",
         "formatter_contract": "health-format-v3",
-        "planner_contract": "typed-plan-v2",
+        "planner_contract": PLANNER_CONTRACT,
         "narration_projection": "template-facts-v3",
         "generation_identity": generation_identity,
     }

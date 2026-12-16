@@ -124,6 +124,27 @@ def test_generate_buckets_mid_week_start():
     assert len(buckets) == 2
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "granularity", "expected"),
+    [
+        # Sunday closes its Monday-based ISO week; the next Monday opens another.
+        (date(2026, 6, 7), date(2026, 6, 8), "week", ["2026-W23", "2026-W24"]),
+        (date(2024, 2, 28), date(2024, 3, 1), "day", ["2024-02-28", "2024-02-29", "2024-03-01"]),
+        (date(2023, 2, 28), date(2023, 3, 1), "day", ["2023-02-28", "2023-03-01"]),
+        (date(2024, 1, 31), date(2024, 3, 1), "month", ["2024-01", "2024-02", "2024-03"]),
+        (date(1, 1, 1), date(1, 1, 2), "day", ["0001-01-01", "0001-01-02"]),
+        # The final calendar week and month end without a following day.
+        (date(9999, 12, 27), date(9999, 12, 30), "week", ["9999-W52"]),
+        (date(9999, 12, 1), date(9999, 12, 30), "month", ["9999-12"]),
+        (date(9999, 12, 30), date.max, "day", ["9999-12-30", "9999-12-31"]),
+        (date(9999, 12, 20), date.max, "week", ["9999-W51", "9999-W52"]),
+        (date(9999, 11, 15), date.max, "month", ["9999-11", "9999-12"]),
+    ],
+)
+def test_generate_buckets_calendar_edges(start, end, granularity, expected):
+    assert generate_buckets(start, end, granularity) == expected
+
+
 # ---------------------------------------------------------------------------
 # compute_direction
 # ---------------------------------------------------------------------------
@@ -188,3 +209,12 @@ def test_minutes_from_duration_accepts_explicit_variants():
 def test_minutes_from_duration_unknown_unit_is_unavailable():
     assert minutes_from_duration(5.0, "furlong") is None
     assert minutes_from_duration(5.0, None) is None
+
+
+def test_minutes_from_duration_sanitizes_whitespace_zero_and_invalid():
+    assert minutes_from_duration(0.0, " min ") == 0.0
+    assert [minutes_from_duration(0.5, "\tHr\n"), minutes_from_duration(90.0, " sec ")] == (
+        pytest.approx([30.0, 1.5])
+    )
+    bad = [(-1.0, "min"), (1e308, "hr"), *((float(x), "min") for x in ("nan", "inf", "-inf"))]
+    assert [minutes_from_duration(v, u) for v, u in bad] == [None] * len(bad)

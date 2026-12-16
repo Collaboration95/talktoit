@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HealthData [
+  <!ELEMENT HealthData (ExportDate, Me, (Record|Correlation|Workout|ActivitySummary)*)>
+  <!ATTLIST HealthData locale CDATA #REQUIRED>
+  <!ELEMENT ExportDate EMPTY>
+  <!ATTLIST ExportDate value CDATA #REQUIRED>
+  <!ELEMENT Me EMPTY>
+  <!ATTLIST Me
+    HKCharacteristicTypeIdentifierDateOfBirth CDATA #IMPLIED
+    HKCharacteristicTypeIdentifierBiologicalSex CDATA #IMPLIED>
+  <!ELEMENT Record ((MetadataEntry|HeartRateVariabilityMetadataList)*)>
+  <!ATTLIST Record
+    type CDATA #REQUIRED
+    unit CDATA #IMPLIED
+    value CDATA #IMPLIED
+    sourceName CDATA #REQUIRED
+    sourceVersion CDATA #IMPLIED
+    device CDATA #IMPLIED
+    creationDate CDATA #IMPLIED
+    startDate CDATA #REQUIRED
+    endDate CDATA #REQUIRED>
+  <!ELEMENT Correlation ((MetadataEntry|Record)*)>
+  <!ATTLIST Correlation
+    type CDATA #REQUIRED
+    sourceName CDATA #REQUIRED
+    sourceVersion CDATA #IMPLIED
+    device CDATA #IMPLIED
+    creationDate CDATA #IMPLIED
+    startDate CDATA #REQUIRED
+    endDate CDATA #REQUIRED>
+  <!ELEMENT MetadataEntry EMPTY>
+  <!ATTLIST MetadataEntry
+    key CDATA #REQUIRED
+    value CDATA #REQUIRED>
+  <!ELEMENT HeartRateVariabilityMetadataList (InstantaneousBeatsPerMinute*)>
+  <!ELEMENT InstantaneousBeatsPerMinute EMPTY>
+  <!ATTLIST InstantaneousBeatsPerMinute
+    bpm CDATA #REQUIRED
+    time CDATA #REQUIRED>
+  <!ELEMENT Workout ((MetadataEntry|WorkoutEvent|WorkoutRoute|WorkoutStatistics)*)>
+  <!ATTLIST Workout
+    workoutActivityType CDATA #REQUIRED
+    duration CDATA #IMPLIED
+    durationUnit CDATA #IMPLIED
+    sourceName CDATA #REQUIRED
+    sourceVersion CDATA #IMPLIED
+    device CDATA #IMPLIED
+    creationDate CDATA #IMPLIED
+    startDate CDATA #REQUIRED
+    endDate CDATA #REQUIRED>
+  <!ELEMENT WorkoutEvent EMPTY>
+  <!ATTLIST WorkoutEvent
+    type CDATA #REQUIRED
+    date CDATA #REQUIRED
+    duration CDATA #IMPLIED
+    durationUnit CDATA #IMPLIED>
+  <!ELEMENT WorkoutStatistics EMPTY>
+  <!ATTLIST WorkoutStatistics
+    type CDATA #REQUIRED
+    startDate CDATA #REQUIRED
+    endDate CDATA #REQUIRED
+    average CDATA #IMPLIED
+    minimum CDATA #IMPLIED
+    maximum CDATA #IMPLIED
+    sum CDATA #IMPLIED
+    unit CDATA #IMPLIED>
+  <!ELEMENT WorkoutRoute ((MetadataEntry|FileReference)*)>
+  <!ELEMENT FileReference EMPTY>
+  <!ATTLIST FileReference path CDATA #REQUIRED>
+  <!ELEMENT ActivitySummary EMPTY>
+  <!ATTLIST ActivitySummary
+    dateComponents CDATA #IMPLIED
+    activeEnergyBurned CDATA #IMPLIED
+    activeEnergyBurnedGoal CDATA #IMPLIED
+    activeEnergyBurnedUnit CDATA #IMPLIED
+    appleMoveTime CDATA #IMPLIED
+    appleMoveTimeGoal CDATA #IMPLIED
+    appleExerciseTime CDATA #IMPLIED
+    appleExerciseTimeGoal CDATA #IMPLIED
+    appleStandHours CDATA #IMPLIED
+    appleStandHoursGoal CDATA #IMPLIED>
+]>
+<HealthData locale="en_US">
+ <ExportDate value="2026-06-06 09:00:00 +0000"/>
+ <Me HKCharacteristicTypeIdentifierDateOfBirth="" HKCharacteristicTypeIdentifierBiologicalSex="HKBiologicalSexNotSet"/>
+ <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Synthetic Phone" unit="count" creationDate="2026-06-01 08:05:00 +0000" startDate="2026-06-01 08:00:00 +0000" endDate="2026-06-01 08:05:00 +0000" value="120"/>
+ <Record type="HKQuantityTypeIdentifierBloodPressureSystolic" sourceName="Synthetic Cuff" unit="mmHg" creationDate="2026-06-01 09:00:00 +0000" startDate="2026-06-01 09:00:00 +0000" endDate="2026-06-01 09:00:00 +0000" value="118"/>
+ <Record type="HKQuantityTypeIdentifierBloodPressureDiastolic" sourceName="Synthetic Cuff" unit="mmHg" creationDate="2026-06-01 09:00:00 +0000" startDate="2026-06-01 09:00:00 +0000" endDate="2026-06-01 09:00:00 +0000" value="76"/>
+ <Correlation type="HKCorrelationTypeIdentifierBloodPressure" sourceName="Synthetic Cuff" device="&lt;&lt;HKDevice: 0x0&gt;, name:Synthetic Cuff, model:/>BP>" creationDate="2026-06-01 09:00:00 +0000" startDate="2026-06-01 09:00:00 +0000" endDate="2026-06-01 09:00:00 +0000">
+  <MetadataEntry key="HKWasUserEntered" value="1"/>
+  <Record type="HKQuantityTypeIdentifierBloodPressureDiastolic" sourceName="Synthetic Cuff" unit="mmHg" creationDate="2026-06-01 09:00:00 +0000" startDate="2026-06-01 09:00:00 +0000" endDate="2026-06-01 09:00:00 +0000" value="76"/>
+  <Record type="HKQuantityTypeIdentifierBloodPressureSystolic" sourceName="Synthetic Cuff" unit="mmHg" creationDate="2026-06-01 09:00:00 +0000" startDate="2026-06-01 09:00:00 +0000" endDate="2026-06-01 09:00:00 +0000" value="118"/>
+ </Correlation>
+ <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Synthetic Phone" unit="count" creationDate="2026-06-01 08:05:00 +0000" startDate="2026-06-01 08:00:00 +0000" endDate="2026-06-01 08:05:00 +0000" value="120"/>
+ <Record type="HKQuantityTypeIdentifierDietaryEnergyConsumed" sourceName="Synthetic Food Log" unit="kcal" creationDate="2026-06-02 12:30:00 +0000" startDate="2026-06-02 12:30:00 +0000" endDate="2026-06-02 12:30:00 +0000" value="350">
+  <MetadataEntry key="HKFoodType" value="Synthetic oats"/>
+ </Record>
+ <Record type="HKQuantityTypeIdentifierDietaryProtein" sourceName="Synthetic Food Log" unit="g" creationDate="2026-06-02 12:30:00 +0000" startDate="2026-06-02 12:30:00 +0000" endDate="2026-06-02 12:30:00 +0000" value="12"/>
+ <Correlation type="HKCorrelationTypeIdentifierFood" sourceName="Synthetic Food Log" creationDate="2026-06-02 12:30:00 +0000" startDate="2026-06-02 12:30:00 +0000" endDate="2026-06-02 12:30:00 +0000">
+  <MetadataEntry key="HKFoodType" value="Synthetic oats"/>
+  <Record type="HKQuantityTypeIdentifierDietaryEnergyConsumed" sourceName="Synthetic Food Log" unit="kcal" creationDate="2026-06-02 12:30:00 +0000" startDate="2026-06-02 12:30:00 +0000" endDate="2026-06-02 12:30:00 +0000" value="350">
+   <MetadataEntry key="HKFoodType" value="Synthetic oats"/>
+  </Record>
+  <Record type="HKQuantityTypeIdentifierDietaryProtein" sourceName="Synthetic Food Log" unit="g" creationDate="2026-06-02 12:30:00 +0000" startDate="2026-06-02 12:30:00 +0000" endDate="2026-06-02 12:30:00 +0000" value="12"/>
+ </Correlation>
+ <Workout workoutActivityType="HKWorkoutActivityTypeWalking" duration="30" durationUnit="min" sourceName="Synthetic Watch" creationDate="2026-06-02 18:31:00 +0000" startDate="2026-06-02 18:00:00 +0000" endDate="2026-06-02 18:30:00 +0000">
+  <MetadataEntry key="HKIndoorWorkout" value="0"/>
+  <WorkoutEvent type="HKWorkoutEventTypePause" date="2026-06-02 18:10:00 +0000" duration="1" durationUnit="min"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" startDate="2026-06-02 18:00:00 +0000" endDate="2026-06-02 18:30:00 +0000" sum="95" unit="kcal"/>
+ </Workout>
+ <Correlation type="HKCorrelationTypeIdentifierBloodPressure" sourceName="Synthetic Cuff" creationDate="2026-06-05 07:00:00 +0000" startDate="2026-06-05 07:00:00 +0000" endDate="2026-06-05 07:00:00 +0000">
+  <Record type="HKQuantityTypeIdentifierBloodPressureSystolic" sourceName="Synthetic Cuff" unit="mmHg" creationDate="2026-06-05 07:00:00 +0000" startDate="2026-06-05 07:00:00 +0000" endDate="2026-06-05 07:00:00 +0000" value="131"/>
+  <Record type="HKQuantityTypeIdentifierBloodPressureDiastolic" sourceName="Synthetic Cuff" unit="mmHg" creationDate="2026-06-05 07:00:00 +0000" startDate="2026-06-05 07:00:00 +0000" endDate="2026-06-05 07:00:00 +0000" value="85"/>
+ </Correlation>
+ <Correlation type="HKCorrelationTypeIdentifierFood" sourceName="Synthetic Food Log" startDate="2026-06-03 07:00:00 +0000" endDate="2026-06-03 07:00:00 +0000"/>
+ <Record type="HKQuantityTypeIdentifierHeartRateVariabilitySDNN" sourceName="Synthetic Watch" unit="ms" creationDate="2026-06-03 06:01:00 +0000" startDate="2026-06-03 06:00:00 +0000" endDate="2026-06-03 06:01:00 +0000" value="48.5">
+  <HeartRateVariabilityMetadataList>
+   <InstantaneousBeatsPerMinute bpm="61" time="6:00:01.25 AM"/>
+   <InstantaneousBeatsPerMinute bpm="63" time="6:00:02.20 AM"/>
+  </HeartRateVariabilityMetadataList>
+ </Record>
+ <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Synthetic Watch" creationDate="2026-06-04 06:05:00 +0000" startDate="2026-06-03 23:00:00 +0000" endDate="2026-06-04 06:00:00 +0000" value="HKCategoryValueSleepAnalysisAsleepCore"/>
+ <ActivitySummary dateComponents="2026-06-03" activeEnergyBurned="410" activeEnergyBurnedGoal="500" activeEnergyBurnedUnit="kcal" appleMoveTime="0" appleMoveTimeGoal="0" appleExerciseTime="32" appleExerciseTimeGoal="30" appleStandHours="11" appleStandHoursGoal="12"/>
+ <Record type="HKQuantityTypeIdentifierStepCount" sourceName="Synthetic Phone" unit="count" creationDate="2026-06-04 10:05:00 +0000" startDate="2026-06-04 10:00:00 +0000" endDate="2026-06-04 10:05:00 +0000" value="200"/>
+</HealthData>

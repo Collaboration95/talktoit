@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import duckdb
 import pytest
@@ -118,6 +120,45 @@ def test_capabilities_legacy_schema_scoped_window_still_works() -> None:
     assert caps["sleep"].state == "malformed"
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+def test_capabilities_follow_the_bound_records_schema(scoped: bool) -> None:
+    """Only the table used by the panel can establish category availability."""
+    start = datetime(2026, 6, 1).date() if scoped else None
+    end = datetime(2026, 6, 2).date() if scoped else None
+    with _legacy_conn() as conn:
+
+        def check(sleep_state: str) -> None:
+            response = get_capabilities(start=start, end=end, conn=conn)
+            caps = {item.name: item for item in response.capabilities}
+            assert caps["steps"].state == "available"
+            assert caps["sleep"].state == sleep_state
+            assert caps["sleep"].present == (sleep_state == "available")
+
+        conn.execute("CREATE SCHEMA other")
+        conn.execute("CREATE TABLE other.records (text_value VARCHAR)")
+        check("malformed")
+
+        conn.execute("ALTER TABLE records ADD COLUMN text_value VARCHAR")
+        conn.execute(
+            "UPDATE records SET text_value = 'HKCategoryValueSleepAnalysisAsleepCore' WHERE id = 1"
+        )
+        check("available")
+
+        conn.execute("DROP INDEX idx_records_type_date")
+        conn.execute("ALTER TABLE records DROP COLUMN text_value")
+        check("malformed")
+
+
+def test_capabilities_fall_back_on_schema_inspection_error() -> None:
+    with _legacy_conn() as conn:
+        conn.execute("ALTER TABLE records ADD COLUMN text_value VARCHAR DEFAULT 'AsleepCore'")
+        with patch.object(duckdb.DuckDBPyConnection, "table", side_effect=duckdb.CatalogException):
+            response = get_capabilities(conn=conn)
+        states = {item.name: item.state for item in response.capabilities}
+        assert states["steps"] == "available"
+        assert states["sleep"] == "malformed"
+
+
 def test_migrated_legacy_database_serves_sleep_stages(tmp_path: Path) -> None:
     """After the in-place migration the panel works; labels stay absent."""
     db_path = tmp_path / "health.duckdb"
@@ -137,29 +178,28 @@ def test_migrated_legacy_database_serves_sleep_stages(tmp_path: Path) -> None:
     assert "not available" in response.message
 
 
-def _override_conn(conn: duckdb.DuckDBPyConnection) -> Generator[None, None, None]:
-    from contextlib import contextmanager
-
+@contextmanager
+def _override_conn(conn: duckdb.DuckDBPyConnection) -> Iterator[None]:
     from app.api.dashboard import _get_conn
 
-    @contextmanager
-    def _override() -> Generator[None, None, None]:
-        def _dependency() -> Generator[duckdb.DuckDBPyConnection, None, None]:
-            yield conn
+    def _dependency() -> Iterator[duckdb.DuckDBPyConnection]:
+        yield conn
 
-        app.dependency_overrides[_get_conn] = _dependency
-        try:
-            yield
-        finally:
-            app.dependency_overrides.pop(_get_conn, None)
-
-    return _override()
+    app.dependency_overrides[_get_conn] = _dependency
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(_get_conn, None)
 
 
 @pytest.mark.asyncio
 async def test_http_dashboard_panels_load_on_legacy_schema() -> None:
     """HTTP panels return 200 with degraded states, never a 500 retry loop."""
     conn = _legacy_conn()
+    conn.execute(
+        "INSERT INTO activity_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["2026-06-01", 500.0, 600.0, "Cal", 40.0, 60.0, 25.0, float("nan"), -1, 12],
+    )
     with _override_conn(conn):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             stages = await client.get(
@@ -167,10 +207,29 @@ async def test_http_dashboard_panels_load_on_legacy_schema() -> None:
                 params={"start": "2026-06-01", "end": "2026-06-02"},
             )
             caps = await client.get("/api/dashboard/capabilities")
+            summary = await client.get(
+                "/api/dashboard/summary",
+                params={"start": "2026-06-01", "end": "2026-06-01"},
+            )
 
     assert stages.status_code == 200
-    assert stages.json()["stage_data_available"] is False
+    stage_body = stages.json()
+    assert stage_body["stage_data_available"] is False and stage_body["stages_hours"] == {}
     assert caps.status_code == 200
     caps_by_name = {item["name"]: item for item in caps.json()["capabilities"]}
     assert caps_by_name["steps"]["state"] == "available"
+    assert caps_by_name["steps"]["present"] is True
     assert caps_by_name["sleep"]["state"] == "malformed"
+    assert caps_by_name["sleep"]["present"] is False
+    assert summary.status_code == 200
+    assert summary.json()["days"] == [
+        {
+            "date": "2026-06-01",
+            "energy_kj": pytest.approx(2092.0),
+            "energy_goal_kj": pytest.approx(2510.4),
+            "exercise_min": 25.0,
+            "exercise_goal_min": None,
+            "stand_hours": None,
+            "stand_goal_hours": 12,
+        }
+    ]

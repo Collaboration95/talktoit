@@ -1,45 +1,55 @@
+import { WorkoutDetailLink } from '@/components/workout-detail-link'
+import { formatDateOnly, formatMetricValue, isValidDateOnly } from '@/lib/format'
 import type { RankedListRow } from '@/types/templates'
-import { formatMetricValue } from '@/lib/format'
 
-interface BarListChartProps {
-  rows: RankedListRow[]
+/** Only a terminal calendar date belongs to the workout label convention. */
+function displayLabel(label: string) {
+  const separator = ' — '
+  const split = label.lastIndexOf(separator)
+  const day = label.slice(split + separator.length)
+  return split > 0 && isValidDateOnly(day)
+    ? `${label.slice(0, split)} on ${formatDateOnly(day)}`
+    : label
 }
 
-/** Compact ranked list renderer with rounded values and secondary metrics. */
-export function BarListChart({ rows }: BarListChartProps) {
-  const maxValue = Math.max(...rows.map((row) => Math.abs(row.value)), 1)
+export function BarListChart({ rows }: { rows: RankedListRow[] }) {
+  const maximum = rows.reduce((largest, row) => Math.max(largest, row.value), 0)
+  // Never compare unlike units or imply that a negative reading is a positive length.
+  const comparable = rows.every((row) => row.unit === rows[0]?.unit && row.value >= 0)
   return (
-    <ol className="space-y-4">
-      {rows.map((row) => {
-        const primaryValue = formatMetricValue(row.value, row.unit) ?? '—'
-        const secondaryValue =
-          row.secondary_value !== undefined && row.secondary_unit !== undefined
+    <ol className="mt-4 space-y-4">
+      {rows.map((row, index) => {
+        const secondary =
+          row.secondary_unit && row.secondary_value != null
             ? formatMetricValue(row.secondary_value, row.secondary_unit)
             : null
-        const widthPct = Math.max(8, (Math.abs(row.value) / maxValue) * 100)
         return (
-          <li key={row.rank} className="space-y-2">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
-                  #{row.rank}
-                </p>
-                <p className="truncate font-medium text-gray-900" title={row.label}>
-                  {row.label}
-                </p>
-                {secondaryValue ? <p className="text-xs text-gray-500">{secondaryValue}</p> : null}
+          <li key={`${row.rank}-${row.workout_id ?? row.label}-${index}`} className="space-y-1.5">
+            <div className="flex flex-col items-start gap-1 [@container_(min-width:15rem)]:flex-row [@container_(min-width:15rem)]:items-center [@container_(min-width:15rem)]:justify-between [@container_(min-width:15rem)]:gap-2">
+              <div className="flex w-full min-w-0 items-center gap-2 text-sm font-medium text-slate-900 [@container_(min-width:15rem)]:w-auto">
+                <span className="shrink-0 text-xs text-slate-600 tabular-nums">#{row.rank}</span>
+                <WorkoutDetailLink
+                  reference={row}
+                  label={displayLabel(row.label)}
+                  rank={row.rank}
+                />
               </div>
-              <p className="shrink-0 whitespace-nowrap font-semibold tabular-nums text-gray-900">
-                {primaryValue}
-              </p>
+              <div className="shrink-0 text-left tabular-nums [@container_(min-width:15rem)]:max-w-[50%] [@container_(min-width:15rem)]:text-right">
+                <p className="font-semibold text-slate-900">
+                  {formatMetricValue(row.value, row.unit)}
+                </p>
+                {secondary ? <p className="text-xs text-slate-600">{secondary}</p> : null}
+              </div>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-gray-100">
-              <div
-                className="h-full rounded-full bg-blue-500"
-                style={{ width: `${widthPct}%` }}
-                aria-hidden="true"
-              />
-            </div>
+            {comparable ? (
+              <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-teal-700"
+                  style={{ width: `${maximum > 0 ? (row.value / maximum) * 100 : 0}%` }}
+                  aria-hidden="true"
+                />
+              </div>
+            ) : null}
           </li>
         )
       })}

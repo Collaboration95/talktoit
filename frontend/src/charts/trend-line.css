@@ -1,0 +1,229 @@
+/* Scoped Chat TrendLine presentation: container query, inline readout, reserved slots, and steppers. */
+
+.tti-chat-trend {
+  container-type: inline-size;
+  container-name: chat-trend;
+}
+
+.tti-chat-trend .tti-chat-trend-readout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.5rem;
+  min-height: 2.75rem;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+.tti-chat-trend .tti-chat-trend-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.5rem;
+  row-gap: 0.125rem;
+  min-width: 0;
+  padding: 0.125rem 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.tti-chat-trend .tti-chat-trend-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  justify-items: start;
+  width: auto;
+  max-width: 100%;
+}
+
+.tti-chat-trend .tti-chat-trend-slot > *,
+.tti-chat-trend .tti-chat-trend-slot[data-reserve]::after {
+  grid-area: 1 / 1;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.tti-chat-trend .tti-chat-trend-slot[data-reserve]::after {
+  content: attr(data-reserve);
+  content: attr(data-reserve) / '';
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tti-chat-trend .tti-chat-trend-value {
+  order: 1;
+  margin-top: 0;
+}
+
+.tti-chat-trend .tti-chat-trend-value[data-reserve]::after {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.75rem;
+  letter-spacing: -0.02em;
+}
+
+.tti-chat-trend .tti-chat-trend-rem-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1rem;
+  height: 1rem;
+  visibility: hidden;
+  pointer-events: none;
+  contain: layout style paint;
+}
+
+.tti-chat-trend .tti-chat-trend-date-slot {
+  order: 2;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 0.3125rem;
+}
+
+.tti-chat-trend .tti-chat-trend-date-slot::before {
+  content: '';
+  grid-area: 1 / 1;
+  align-self: start;
+  width: 0.375rem;
+  height: 0.375rem;
+  margin-top: 0.375rem;
+  box-sizing: border-box;
+  border: 0.1875rem solid currentColor;
+  border-radius: 9999px;
+  background-color: currentColor;
+  box-shadow: 0 0 0 0.125rem rgba(15, 92, 82, 0.16);
+  pointer-events: none;
+}
+
+.tti-chat-trend .tti-chat-trend-date-gap::before {
+  border-width: 0.09375rem;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.tti-chat-trend .tti-chat-trend-date-slot > *,
+.tti-chat-trend .tti-chat-trend-date-slot[data-reserve]::after {
+  grid-area: 1 / 2;
+}
+
+.tti-chat-trend .tti-chat-trend-detail {
+  order: 3;
+  flex-basis: 100%;
+  margin-top: 0.125rem;
+}
+
+.tti-chat-trend .tti-chat-trend-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+
+.tti-chat-trend .tti-chat-trend-step {
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 1px solid #e5e4de;
+  border-radius: 9999px;
+  background-color: #f6f6f4;
+  color: #171917;
+}
+
+.tti-chat-trend .tti-chat-trend-step:not([aria-disabled='true']):hover {
+  border-color: #cfcec6;
+  background-color: #ecebe6;
+  color: #0f5c52;
+}
+
+.tti-chat-trend .tti-chat-trend-step:not([aria-disabled='true']):active {
+  border-color: #0f5c52;
+  background-color: #e1f0ec;
+  color: #0b4840;
+}
+
+.tti-chat-trend .tti-chat-trend-step[aria-disabled='true'] {
+  border-color: #ecebe6;
+  background-color: transparent;
+  color: #b5bab6;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tti-chat-trend .tti-chat-trend-step {
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease,
+      transform 90ms ease;
+  }
+
+  .tti-chat-trend .tti-chat-trend-step:not([aria-disabled='true']):active {
+    transition-duration: 0ms;
+    transform: scale(0.96);
+  }
+}
+
+@container chat-trend (max-width: 14rem) {
+  .tti-chat-trend .tti-chat-trend-readout {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.25rem;
+  }
+
+  .tti-chat-trend .tti-chat-trend-body {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .tti-chat-trend .tti-chat-trend-controls {
+    grid-column: 1;
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    border-top: 1px solid #ecebe6;
+  }
+
+  .tti-chat-trend .tti-chat-trend-step {
+    width: 100%;
+    height: auto;
+    min-height: 2.75rem;
+    padding-block: 0.25rem;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .tti-chat-trend .tti-chat-trend-step-prev {
+    grid-column: 1;
+    border-right: 1px solid #ecebe6;
+  }
+
+  .tti-chat-trend .tti-chat-trend-step-next {
+    grid-column: 2;
+  }
+
+  .tti-chat-trend .tti-chat-trend-value[data-reserve]::after {
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+
+  .tti-chat-trend .tti-chat-trend-value-measured {
+    font-size: 1.125rem;
+    line-height: 1.25;
+  }
+
+  .tti-chat-trend .tti-chat-trend-value-gap {
+    font-size: 0.875rem;
+    line-height: 1.35;
+  }
+}
+
+@container chat-trend (min-width: 24rem) {
+  .tti-chat-trend .tti-chat-trend-body {
+    column-gap: 0.75rem;
+  }
+}

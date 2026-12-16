@@ -21,15 +21,18 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING
 
-import httpx
-
+from app.llm.local_http import LOOPBACK_URL_ERROR, discard_redirect, parse_loopback_url
+from app.llm.timeouts import positive_seconds_from_env
 from app.state.app_state import (
     DEFAULT_LITERT_BASE_URL,
     DEFAULT_LITERT_MODEL,
     default_state_path,
 )
+
+if TYPE_CHECKING:
+    import httpx
 
 LITERT_DEFAULT_HOST = "127.0.0.1"
 LITERT_DEFAULT_PORT = 9379
@@ -48,10 +51,16 @@ _LIFECYCLE_LOCK = threading.Lock()
 _OWNED_CHILDREN: dict[int, subprocess.Popen[bytes]] = {}
 
 
-def _litert_base_url(base_url: str | None = None) -> str:
-    """Return the LiteRT base URL (OpenAI-compatible ``/v1``)."""
-    raw = (base_url or os.environ.get("LITERT_BASE_URL", DEFAULT_LITERT_BASE_URL)).strip()
-    return raw or DEFAULT_LITERT_BASE_URL
+def _litert_base_url(base_url: str | None = None) -> httpx.URL | None:
+    """Resolve a missing setting but never substitute a different target for an invalid URL."""
+    if base_url is None:
+        base_url = os.environ.get("LITERT_BASE_URL", "").strip() or DEFAULT_LITERT_BASE_URL
+    return parse_loopback_url(base_url)
+
+
+def _invalid_start() -> dict[str, object]:
+    """Reject the target before checking process ownership or starting a server."""
+    return {"started": False, "available": False, "error": LOOPBACK_URL_ERROR}
 
 
 def _litert_model(model: str | None = None) -> str:
@@ -201,7 +210,7 @@ def status(base_url: str | None = None, model: str | None = None) -> dict[str, o
         "running": running,
         "ownership": "owned" if running else "none",
         "pid": owned.pid if owned is not None and running else None,
-        "base_url": resolved_base_url,
+        "base_url": str(resolved_base_url) if resolved_base_url else "",
         "model": resolved_model,
         "binary": binary,
         "pidfile": str(pidfile),
@@ -221,16 +230,30 @@ def health(
     Returns a dict with ``ok``, ``latency_ms``, and optional ``error``.
     Never raises; failures are encoded in the returned dict.
     """
-    base_url = _litert_base_url(base_url).rstrip("/")
+    parsed = _litert_base_url(base_url)
     selected_model = _litert_model(model)
-    # The OpenAI-compatible base already ends with /v1; /models lives at /v1/models.
-    url = f"{base_url}/models"
+    if parsed is None:
+        return {
+            "ok": False,
+            "endpoint_reachable": False,
+            "model_available": False,
+            "latency_ms": 0.0,
+            "error": LOOPBACK_URL_ERROR,
+        }
+    import httpx
+
+    url = parsed.copy_with(raw_path=parsed.raw_path.removesuffix(b"/") + b"/models")
     started = time.perf_counter()
     try:
-        with httpx.Client(timeout=timeout_seconds) as client:
+        with httpx.Client(
+            timeout=timeout_seconds,
+            trust_env=False,
+            follow_redirects=False,
+            event_hooks={"response": [discard_redirect]},
+        ) as client:
             response = client.get(url)
             latency_ms = round((time.perf_counter() - started) * 1000, 3)
-            if response.status_code < 400:
+            if response.is_success:
                 try:
                     payload = response.json()
                     models = (
@@ -258,17 +281,21 @@ def health(
             return {
                 "ok": False,
                 "endpoint_reachable": False,
+                "model_available": False,
+                "model": selected_model,
                 "latency_ms": latency_ms,
                 "status_code": response.status_code,
                 "error": f"HTTP {response.status_code}",
             }
-    except Exception as exc:  # pragma: no cover - network edge
+    except Exception:  # pragma: no cover - network edge
         latency_ms = round((time.perf_counter() - started) * 1000, 3)
         return {
             "ok": False,
             "endpoint_reachable": False,
+            "model_available": False,
+            "model": selected_model,
             "latency_ms": latency_ms,
-            "error": str(exc),
+            "error": "Local endpoint is unavailable",
         }
 
 
@@ -329,6 +356,10 @@ def _start_locked(
     poll_interval: float = 0.5,
 ) -> dict[str, object]:
     """Start LiteRT while the lifecycle lock is held."""
+    parsed = _litert_base_url(base_url)
+    if parsed is None:
+        return _invalid_start()
+
     status_kwargs = {"base_url": base_url, "model": model} if base_url or model else {}
     current = status(**status_kwargs)
     # Process ownership does not prove that this process serves the selected
@@ -370,10 +401,19 @@ def _start_locked(
             "health": current_health,
         }
 
+    # A redirect or HTTP error means a server is already listening on this port.
+    if current_health.get("status_code"):
+        return {
+            "started": False,
+            "available": False,
+            "reason": "configured endpoint returned an unsuccessful HTTP response",
+            **current,
+            "health": current_health,
+        }
+
     # The built-in command is deliberately pinned to the default loopback
     # port. A custom endpoint may be externally managed, but it must never be
     # mistaken for a process this lifecycle manager can launch or later stop.
-    parsed = urlparse(_litert_base_url(base_url))
     if parsed.port != LITERT_DEFAULT_PORT:
         return {
             "started": False,
@@ -624,14 +664,7 @@ def stop_on_exit() -> bool:
 
 def autostart_timeout_seconds() -> float:
     """Return the bounded startup health-wait, clamped to a safe range."""
-    try:
-        value = float(
-            os.environ.get(AUTOSTART_TIMEOUT_ENV_VAR, str(AUTOSTART_TIMEOUT_DEFAULT_SECONDS))
-        )
-    except ValueError:
-        return AUTOSTART_TIMEOUT_DEFAULT_SECONDS
-    if value <= 0:
-        return AUTOSTART_TIMEOUT_DEFAULT_SECONDS
+    value = positive_seconds_from_env(AUTOSTART_TIMEOUT_ENV_VAR, AUTOSTART_TIMEOUT_DEFAULT_SECONDS)
     return min(value, AUTOSTART_TIMEOUT_MAX_SECONDS)
 
 
@@ -648,6 +681,8 @@ def ensure_running(
     on with degraded (deterministic-only) answers.
     """
     try:
+        if _litert_base_url(base_url) is None:
+            return _invalid_start()
         status_kwargs = {"base_url": base_url, "model": model} if base_url or model else {}
         current = status(**status_kwargs)
         if current.get("running"):

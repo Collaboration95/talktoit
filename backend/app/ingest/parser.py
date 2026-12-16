@@ -27,7 +27,17 @@ import ciso8601
 from lxml import etree  # type: ignore[import-untyped]
 
 from app.db.schema import reset_schema
-from app.ingest.bytescan import _parse_hrv_time  # pyright: ignore[reportPrivateUsage]
+from app.ingest.bytescan import (
+    _parse_hrv_time,  # pyright: ignore[reportPrivateUsage]
+    parse_summary_count,
+    parse_summary_quantity,
+)
+from app.ingest.compatibility import (
+    MALFORMED_EXPORT,
+    NAMESPACED_HEALTH_ROWS,
+    UnsupportedExportError,
+    require_health_data_root,
+)
 
 if TYPE_CHECKING:
     import duckdb
@@ -156,8 +166,23 @@ def ingest(xml_path: str | Path, db: duckdb.DuckDBPyConnection) -> IngestResult:
 
     Returns:
         Per-table row counts.
+
+    Raises:
+        UnsupportedExportError: The root is not an un-namespaced ``HealthData``,
+            or one of its Record, Workout or ActivitySummary children is in an
+            XML namespace. Rows are matched by bare name, so such a document
+            would otherwise import as an empty, partial or foreign dataset.
+            Also raised, with fixed text, when the XML breaks after the root.
     """
-    xml_path = Path(xml_path)
+    try:
+        return _ingest(Path(xml_path), db)
+    except etree.XMLSyntaxError:
+        # Not chained: lxml's message quotes element names and the file name.
+        raise UnsupportedExportError(MALFORMED_EXPORT) from None
+
+
+def _ingest(xml_path: Path, db: duckdb.DuckDBPyConnection) -> IngestResult:
+    require_health_data_root(xml_path)
     logger.info("Ingesting %s", xml_path)
 
     # Create schema (DROP + CREATE for idempotent re-runs).
@@ -219,7 +244,20 @@ def ingest(xml_path: str | Path, db: duckdb.DuckDBPyConnection) -> IngestResult:
     route_batch: list[tuple[int, str | None, str | None, str | None, str | None, str | None]] = []
     wmeta_batch: list[tuple[int, str, str]] = []
 
-    summary_batch: list[tuple[str, float, float, str, float, float, float, float, int, int]] = []
+    summary_batch: list[
+        tuple[
+            str,
+            float | None,
+            float | None,
+            str,
+            float | None,
+            float | None,
+            float | None,
+            float | None,
+            int | None,
+            int | None,
+        ]
+    ] = []
 
     # --- Flush helpers ---
 
@@ -291,13 +329,23 @@ def ingest(xml_path: str | Path, db: duckdb.DuckDBPyConnection) -> IngestResult:
     pass_start = time.perf_counter()
     summ_count = 0
 
+    # "{*}" also yields namespaced rows, which a bare name would silently skip.
+    # Bare-named rows take the same branches as before; see the final else.
+    # Correlations are yielded only to be cleared once their members are.
     ctx = etree.iterparse(
         str(xml_path),
         events=("end",),
-        tag=("Record", "Workout", "ActivitySummary"),
+        tag=("{*}Record", "{*}Workout", "{*}ActivitySummary", "Correlation"),
         resolve_entities=False,
     )
     for _event, elem in ctx:
+        parent = elem.getparent()
+        if parent is not None and parent.getparent() is not None:
+            # Only HealthData children are health rows, as in the V2 scan. The
+            # filter also yields nested rows, such as a Correlation's member
+            # Records, which the export lists again at top level.
+            elem.clear()
+            continue
         tag = elem.tag
 
         if tag == "Record":
@@ -387,9 +435,12 @@ def ingest(xml_path: str | Path, db: duckdb.DuckDBPyConnection) -> IngestResult:
             )
             result.workouts += 1
 
-            # Children
+            # Children. Comments and processing instructions between them hold
+            # no workout data, and QName() rejects their non-string tags.
             for child in elem:
-                child_tag = etree.QName(child).localname if hasattr(child, "tag") else child.tag
+                if not isinstance(child.tag, str):
+                    continue
+                child_tag = etree.QName(child).localname
 
                 if child_tag == "WorkoutEvent":
                     event_batch.append(
@@ -460,18 +511,19 @@ def ingest(xml_path: str | Path, db: duckdb.DuckDBPyConnection) -> IngestResult:
 
         elif tag == "ActivitySummary":
             summ_count += 1
+            # Same per-field reading as V2: an unreadable value is NULL, never 0.
             summary_batch.append(
                 (
                     elem.get("dateComponents", ""),
-                    _parse_float(elem.get("activeEnergyBurned")) or 0.0,
-                    _parse_float(elem.get("activeEnergyBurnedGoal")) or 0.0,
+                    parse_summary_quantity(elem.get("activeEnergyBurned")),
+                    parse_summary_quantity(elem.get("activeEnergyBurnedGoal")),
                     elem.get("activeEnergyBurnedUnit", ""),
-                    _parse_float(elem.get("appleMoveTime")) or 0.0,
-                    _parse_float(elem.get("appleMoveTimeGoal")) or 0.0,
-                    _parse_float(elem.get("appleExerciseTime")) or 0.0,
-                    _parse_float(elem.get("appleExerciseTimeGoal")) or 0.0,
-                    _parse_int(elem.get("appleStandHours")) or 0,
-                    _parse_int(elem.get("appleStandHoursGoal")) or 0,
+                    parse_summary_quantity(elem.get("appleMoveTime")),
+                    parse_summary_quantity(elem.get("appleMoveTimeGoal")),
+                    parse_summary_quantity(elem.get("appleExerciseTime")),
+                    parse_summary_quantity(elem.get("appleExerciseTimeGoal")),
+                    parse_summary_count(elem.get("appleStandHours")),
+                    parse_summary_count(elem.get("appleStandHoursGoal")),
                 )
             )
             result.activity_summaries += 1
@@ -486,6 +538,13 @@ def ingest(xml_path: str | Path, db: duckdb.DuckDBPyConnection) -> IngestResult:
                     int(summ_per_sec),
                     elapsed,
                 )
+
+        elif tag == "Correlation":
+            pass
+
+        else:
+            # A namespaced row directly below HealthData: data we cannot import.
+            raise UnsupportedExportError(NAMESPACED_HEALTH_ROWS)
 
         # Clear element to release memory (retain stubs to avoid O(n) deletion overhead).
         # lxml uses libxml2's C-level doubly-linked list, so deletion is O(1) but the

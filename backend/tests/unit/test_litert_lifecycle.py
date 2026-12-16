@@ -190,6 +190,7 @@ def test_ensure_running_is_noop_when_already_running(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(litert, "status", lambda: {"running": True, "binary_available": True})
     monkeypatch.setattr(litert, "start", fake_start)
+    monkeypatch.setenv("TTI_LOCAL_AUTOSTART", "1")
     result = litert.ensure_running()
     assert result["already_running"] is True
     assert result["started"] is False
@@ -241,6 +242,7 @@ def test_ensure_running_delegates_to_start(monkeypatch: pytest.MonkeyPatch) -> N
         return {"started": True, "running": True, "binary_available": True}
 
     monkeypatch.setenv("TTI_LOCAL_AUTOSTART_TIMEOUT_SECONDS", "2")
+    monkeypatch.setenv("TTI_LOCAL_AUTOSTART", "1")
     monkeypatch.setattr(litert, "status", lambda: {"running": False, "binary_available": True})
     monkeypatch.setattr(litert, "start", fake_start)
     result = litert.ensure_running()
@@ -256,6 +258,7 @@ def test_ensure_running_swallows_spawn_failures(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(litert, "status", lambda: {"running": False, "binary_available": False})
     monkeypatch.setattr(litert, "start", boom)
+    monkeypatch.setenv("TTI_LOCAL_AUTOSTART", "1")
     result = litert.ensure_running()
     assert result["started"] is False
     assert "disk full" in str(result["error"])
@@ -269,6 +272,7 @@ def test_ensure_running_swallows_spawn_failures(monkeypatch: pytest.MonkeyPatch)
 async def test_lifespan_autostarts_when_local(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Effective provider local + enabled flag records a healthy autostart event."""
     _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("TTI_LOCAL_AUTOSTART", "1")
     monkeypatch.setattr(
         litert,
         "ensure_running",
@@ -321,6 +325,7 @@ async def test_lifespan_records_disabled_autostart(
 async def test_lifespan_survives_autostart_crash(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Even a raising ensure_running cannot break backend startup."""
     _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("TTI_LOCAL_AUTOSTART", "1")
 
     def boom(**_kwargs):
         raise RuntimeError("unexpected")

@@ -1,0 +1,6 @@
+{
+  "extends": "./pyrightconfig.json",
+  "include": ["tests"],
+  "exclude": ["**/__pycache__", "**/.*"],
+  "typeCheckingMode": "standard"
+}

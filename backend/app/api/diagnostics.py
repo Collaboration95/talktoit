@@ -27,7 +27,7 @@ class ExportDiagnosticsRequest(BaseModel):
 
 
 @router.get("/diagnostics")
-async def diagnostics_summary(
+def diagnostics_summary(
     repo: DiagnosticsRepository = Depends(get_diagnostics_repository),
 ) -> dict[str, object]:
     """Return aggregate diagnostics without any sensitive event payloads."""
@@ -35,7 +35,7 @@ async def diagnostics_summary(
 
 
 @router.get("/diagnostics/events")
-async def diagnostics_events(
+def diagnostics_events(
     category: str | None = Query(default=None, max_length=40),
     limit: int = Query(default=50, ge=1, le=200),
     repo: DiagnosticsRepository = Depends(get_diagnostics_repository),
@@ -51,7 +51,7 @@ async def diagnostics_events(
 
 
 @router.delete("/diagnostics")
-async def clear_diagnostics(
+def clear_diagnostics(
     repo: DiagnosticsRepository = Depends(get_diagnostics_repository),
 ) -> dict[str, object]:
     """Delete all local diagnostics events; cache, history, and health remain."""
@@ -60,7 +60,7 @@ async def clear_diagnostics(
 
 
 @router.post("/diagnostics/export")
-async def export_diagnostics(
+def export_diagnostics(
     payload: ExportDiagnosticsRequest,
     repo: DiagnosticsRepository = Depends(get_diagnostics_repository),
 ) -> dict[str, object]:
@@ -69,8 +69,9 @@ async def export_diagnostics(
     The payload is the same privacy-safe aggregate used by the summary
     endpoint; confirmation is required so exports are never accidental.
     """
+    latest = repo.recent(limit=1)
     return {
         "redacted": True,
-        "exported_at": repo.recent(limit=1)[0].created_at if repo.count() > 0 else None,
+        "exported_at": latest[0].created_at if latest else None,
         "export": repo.aggregate(),
     }

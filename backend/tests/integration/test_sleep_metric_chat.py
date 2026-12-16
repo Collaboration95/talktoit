@@ -1,7 +1,7 @@
 """Synthetic acceptance of shared sleep coverage and explicit metric comparisons."""
 
 from datetime import date
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import duckdb
 import pytest
@@ -11,6 +11,7 @@ from app.api.dashboard import get_sleep, get_sleep_stages
 from app.db import queries
 from app.db.data_profile import DataProfile
 from app.db.schema import SQL_CREATE_TABLES
+from app.llm.followups import FollowupContext, resolve_followup
 from app.llm.local_planner import plan_local_question
 from app.llm.orchestrator import ChatOrchestrator
 from app.llm.provider_projection import narration_projection, planning_projection
@@ -35,13 +36,20 @@ def record(db, metric, start, value=None, end=None, source="Watch", label=None):
     )
 
 
-def profile(latest=date(2026, 6, 17)):
+def profile(latest: date | None = date(2026, 6, 17)):
     return DataProfile(
         first_date=date(2026, 5, 1),
         latest_date=latest,
         workout_types=(),
         metrics=("Steps", "Sleep"),
     )
+
+
+def planned_arguments(question: str, tool_name: str):
+    """Prove the dataset-anchored local plan chose ``tool_name`` before reading arguments."""
+    plan = plan_local_question(question, profile())
+    assert plan is not None and plan["tool_name"] == tool_name
+    return plan["arguments"]
 
 
 def comparison_args(ids=None):
@@ -79,7 +87,11 @@ def test_sleep_dashboard_tool_parity_and_category_semantics(db, granularity):
         "sleep",
     )
     assert template == "trend_chart"
-    assert chat["series"] == [p.model_dump() for p in dash.series]
+    points = [{"bucket": p["bucket"], "value": p["value"]} for p in chat["series"]]
+    assert points == [p.model_dump() for p in dash.series]
+    # Only Chat adds the optional count: records started on 1 and 2 June SGT.
+    counts = [p.get("record_start_days") for p in chat["series"] if p["value"] is not None]
+    assert counts == ([None, None] if granularity == "day" else [2])
     assert sum(p["value"] or 0 for p in chat["series"]) == 4.5
     assert "coverage" in chat["title"].lower()
     if granularity == "day":
@@ -177,12 +189,10 @@ def test_comparison_rejects_invalid_tool_input(db, patch):
     ],
 )
 def test_documented_comparisons_plan_locally(question, ids, dates):
-    plan = plan_local_question(question, profile())
-    assert plan["tool_name"] == "get_comparison"
-    assert plan["arguments"]["metric_ids"] == ids
+    arguments = planned_arguments(question, "get_comparison")
+    assert arguments["metric_ids"] == ids
     assert (
-        tuple(plan["arguments"][k] for k in ["this_start", "this_end", "last_start", "last_end"])
-        == dates
+        tuple(arguments[k] for k in ["this_start", "this_end", "last_start", "last_end"]) == dates
     )
 
 
@@ -198,9 +208,7 @@ def test_documented_comparisons_plan_locally(question, ids, dates):
     ],
 )
 def test_ambiguous_or_unsupported_metrics_clarify_locally(question):
-    plan = plan_local_question(question, profile())
-    assert plan["tool_name"] == "get_fallback_answer"
-    assert plan["arguments"]["reason"] == "clarification_needed"
+    assert planned_arguments(question, "get_fallback_answer")["reason"] == "clarification_needed"
 
 
 @pytest.mark.parametrize(
@@ -226,9 +234,7 @@ async def test_sleep_never_calls_provider_even_unsupported_or_empty(
 
 
 def test_sleep_relative_window_is_dataset_anchored():
-    plan = plan_local_question("Show daily sleep last week", profile())
-    assert plan["tool_name"] == "get_sleep_trend"
-    assert plan["arguments"] == {
+    assert planned_arguments("Show daily sleep last week", "get_sleep_trend") == {
         "start_date": "2026-06-08",
         "end_date": "2026-06-14",
         "granularity": "day",
@@ -269,9 +275,7 @@ def test_workout_narrative_formats_singapore_date():
     ],
 )
 def test_extra_or_ambiguous_date_scopes_are_not_inferred(question):
-    plan = plan_local_question(question, profile())
-    assert plan["tool_name"] == "get_fallback_answer"
-    assert plan["arguments"]["reason"] == "clarification_needed"
+    assert planned_arguments(question, "get_fallback_answer")["reason"] == "clarification_needed"
 
 
 @pytest.mark.parametrize(
@@ -292,6 +296,85 @@ def test_sleep_tool_rejects_unexpected_or_invalid_arguments(db, patch):
         )
 
 
+@pytest.fixture
+def publish_synthetic_chat(tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+
+    from app.api.chat import _get_gateway
+    from app.cli import chat as cli
+    from app.db.dataset_lifecycle import DatasetLifecycle
+    from app.ingest.coordinator import ingest_v2
+    from app.main import create_app
+    from app.state.app_state import AppStateRepository
+
+    def publish(
+        extra_records: tuple[tuple[str, str, float], ...] = (),
+        *,
+        coverage_start: str = "2026-06-01",
+        coverage_end: str = "2026-06-10",
+    ):
+        path = tmp_path / "health.duckdb"
+        fixture = Path(__file__).resolve().parents[1] / "fixtures" / "sample.xml"
+        monkeypatch.setenv("TTI_DB_PATH", str(path))
+        monkeypatch.setenv("TTI_APP_STATE_PATH", str(tmp_path / "state.sqlite"))
+        with duckdb.connect(str(path)) as conn:
+            ingest_v2(fixture, conn, n_workers=1)
+            record(
+                conn,
+                "HKCategoryTypeIdentifierSleepAnalysis",
+                "2026-06-01 14:00",
+                end="2026-06-01 16:30",
+                label="Asleep",
+            )
+            for metric, start, value in extra_records:
+                record(conn, metric, start, value)
+            table_count_queries = (
+                ("records", "SELECT COUNT(*) FROM records"),
+                ("record_metadata", "SELECT COUNT(*) FROM record_metadata"),
+                ("hrv_beats", "SELECT COUNT(*) FROM hrv_beats"),
+                ("workouts", "SELECT COUNT(*) FROM workouts"),
+                ("workout_statistics", "SELECT COUNT(*) FROM workout_statistics"),
+                ("workout_events", "SELECT COUNT(*) FROM workout_events"),
+                ("workout_routes", "SELECT COUNT(*) FROM workout_routes"),
+                ("workout_metadata", "SELECT COUNT(*) FROM workout_metadata"),
+                ("activity_summaries", "SELECT COUNT(*) FROM activity_summaries"),
+            )
+            counts: dict[str, int] = {}
+            for table, sql in table_count_queries:
+                row = conn.execute(sql).fetchone()
+                assert row is not None
+                counts[table] = int(row[0])
+        repository = AppStateRepository()
+        repository.migrate()
+        manifest = repository.build_file_manifest(
+            fixture,
+            parser_version="v2",
+            schema_version="1",
+            worker_count=1,
+            coverage_start=coverage_start,
+            coverage_end=coverage_end,
+            counts=counts,
+        )
+        lifecycle = DatasetLifecycle(path)
+        with lifecycle.writer_lock():
+            staging = lifecycle.new_staging()
+            shutil.copyfile(path, staging)
+            lifecycle.activate(staging, manifest, fixture.parent, repository)
+        gateway = MagicMock(client=MagicMock(), model="denied")
+        gateway.complete = AsyncMock(side_effect=AssertionError("provider denied"))
+        gateway.client.chat.completions.create = AsyncMock(
+            side_effect=AssertionError("provider denied")
+        )
+        monkeypatch.setattr(cli, "_ensure_local_server", lambda _: None)
+        monkeypatch.setattr(cli, "get_gateway_for_config", lambda _: gateway)
+        app = create_app()
+        app.dependency_overrides[_get_gateway] = lambda: gateway
+        return app, repository, manifest, gateway, cli
+
+    return publish
+
+
 @pytest.mark.parametrize(
     "question,template",
     [
@@ -306,71 +389,11 @@ def test_sleep_tool_rejects_unexpected_or_invalid_arguments(db, patch):
     ],
 )
 async def test_http_and_cli_share_synthetic_envelopes_without_providers(
-    tmp_path, monkeypatch, question, template
+    publish_synthetic_chat, question, template
 ):
-    import shutil
-    from pathlib import Path
-
     from httpx import ASGITransport, AsyncClient
 
-    from app.api.chat import _get_gateway
-    from app.cli import chat as cli
-    from app.db.dataset_lifecycle import DatasetLifecycle
-    from app.ingest.coordinator import ingest_v2
-    from app.main import create_app
-    from app.state.app_state import AppStateRepository
-
-    path = tmp_path / "health.duckdb"
-    monkeypatch.setenv("TTI_DB_PATH", str(path))
-    monkeypatch.setenv("TTI_APP_STATE_PATH", str(tmp_path / "state.sqlite"))
-    with duckdb.connect(str(path)) as conn:
-        ingest_v2(
-            Path(__file__).resolve().parents[1] / "fixtures" / "sample.xml", conn, n_workers=1
-        )
-        record(
-            conn,
-            "HKCategoryTypeIdentifierSleepAnalysis",
-            "2026-06-01 14:00",
-            end="2026-06-01 16:30",
-            label="Asleep",
-        )
-        counts = {
-            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608
-            for table in (
-                "records",
-                "record_metadata",
-                "hrv_beats",
-                "workouts",
-                "workout_statistics",
-                "workout_events",
-                "workout_routes",
-                "workout_metadata",
-                "activity_summaries",
-            )
-        }
-    repository = AppStateRepository()
-    repository.migrate()
-    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "sample.xml"
-    manifest = repository.build_file_manifest(
-        fixture,
-        parser_version="v2",
-        schema_version="1",
-        worker_count=1,
-        coverage_start="2026-06-01",
-        coverage_end="2026-06-10",
-        counts=counts,
-    )
-    lifecycle = DatasetLifecycle(path)
-    with lifecycle.writer_lock():
-        staging = lifecycle.new_staging()
-        shutil.copyfile(path, staging)
-        lifecycle.activate(staging, manifest, fixture.parent, repository)
-    gateway = MagicMock(client=MagicMock(), model="denied")
-    gateway.complete = AsyncMock(side_effect=AssertionError("provider denied"))
-    monkeypatch.setattr(cli, "_ensure_local_server", lambda _: None)
-    monkeypatch.setattr(cli, "get_gateway_for_config", lambda _: gateway)
-    app = create_app()
-    app.dependency_overrides[_get_gateway] = lambda: gateway
+    app, repository, manifest, gateway, cli = publish_synthetic_chat()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         result = await client.post("/api/chat", json={"question": question, "cache_mode": "fresh"})
         if template == "trend_chart":
@@ -407,6 +430,119 @@ async def test_http_and_cli_share_synthetic_envelopes_without_providers(
     gateway.complete.assert_not_awaited()
 
 
+async def test_http_and_cli_missing_step_comparison_clarifies_step_counts_in_both_orders(
+    publish_synthetic_chat, monkeypatch
+):
+    from httpx import ASGITransport, AsyncClient
+
+    def assert_optional_number(actual: object, expected: int | float | None) -> None:
+        if expected is None:
+            assert actual is None
+        else:
+            assert isinstance(actual, int | float) and not isinstance(actual, bool)
+            assert actual == expected
+
+    def assert_exact_int(actual: object, expected: int) -> None:
+        assert type(actual) is int
+        assert actual == expected
+
+    app, _repository, manifest, gateway, cli = publish_synthetic_chat(
+        extra_records=(
+            ("HKQuantityTypeIdentifierStepCount", "2026-06-11 00:00", 0),
+            ("HKQuantityTypeIdentifierRestingHeartRate", "2026-06-12 00:00", 105),
+            ("HKQuantityTypeIdentifierHeartRateVariabilitySDNN", "2026-06-11 00:00", 48),
+        ),
+        coverage_end="2026-06-12",
+    )
+    ensure_local_server = Mock(side_effect=AssertionError("local server denied"))
+    get_cli_gateway = Mock(side_effect=AssertionError("provider gateway denied"))
+    monkeypatch.setattr(cli, "_ensure_local_server", ensure_local_server)
+    monkeypatch.setattr(cli, "get_gateway_for_config", get_cli_gateway)
+    cases = (
+        (
+            "Compare steps, resting HR, and HRV "
+            "from 2026-06-11 to 2026-06-11 vs 2026-06-12 to 2026-06-12",
+            "11 Jun 2026 to 11 Jun 2026",
+            "12 Jun 2026 to 12 Jun 2026",
+            "The average was 0 steps per observed day (11 Jun 2026), "
+            "and step counts were unavailable (12 Jun 2026).",
+            [
+                ("Steps per observed day", "steps/day", "observed_day_mean", 0, None, 1, 0),
+                ("Resting HR", "bpm", "observation_mean", None, 105, 0, 1),
+                ("HRV SDNN", "ms", "observation_mean", 48, None, 1, 0),
+            ],
+        ),
+        (
+            "Compare steps, resting HR, and HRV "
+            "from 2026-06-12 to 2026-06-12 vs 2026-06-11 to 2026-06-11",
+            "12 Jun 2026 to 12 Jun 2026",
+            "11 Jun 2026 to 11 Jun 2026",
+            "Step counts were unavailable (12 Jun 2026), "
+            "and the average was 0 steps per observed day (11 Jun 2026).",
+            [
+                ("Steps per observed day", "steps/day", "observed_day_mean", None, 0, 0, 1),
+                ("Resting HR", "bpm", "observation_mean", 105, None, 1, 0),
+                ("HRV SDNN", "ms", "observation_mean", None, 48, 0, 1),
+            ],
+        ),
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for question, this_label, last_label, expected_narrative, expected_rows in cases:
+            result = await client.post(
+                "/api/chat", json={"question": question, "cache_mode": "fresh"}
+            )
+            assert result.status_code == 200
+            http = result.json()
+            headless = await cli._ask_question(question, cache_mode="fresh")
+            assert headless.template_id == http["template_id"] == "comparison"
+            assert headless.data == http["data"]
+            assert headless.narrative == http["narrative"] == expected_narrative
+            assert (
+                headless.metadata.provenance
+                == http["metadata"]["provenance"]
+                == "deterministic_local"
+            )
+            assert (
+                headless.metadata.dataset_version_id
+                == http["metadata"]["dataset_version_id"]
+                == manifest.id
+            )
+            assert (
+                headless.metadata.coverage_start
+                == http["metadata"]["coverage_start"]
+                == "2026-06-01"
+            )
+            assert (
+                headless.metadata.coverage_end == http["metadata"]["coverage_end"] == "2026-06-12"
+            )
+            for payload in (http["data"], headless.data):
+                assert payload["title"] == "Measured metric comparison"
+                assert payload["this_period_label"] == this_label
+                assert payload["last_period_label"] == last_label
+                metrics = payload["metrics"]
+                assert len(metrics) == 3
+                for row, expected in zip(metrics, expected_rows, strict=True):
+                    label, unit, basis, this_val, last_val, this_obs, last_obs = expected
+                    assert row["label"] == label
+                    assert row["unit"] == unit
+                    assert row["value_basis"] == basis
+                    assert row["delta"] is None
+                    assert row["direction"] == "flat"
+                    assert row["direction_tone"] == "neutral"
+                    assert_exact_int(row["this_observed_days"], this_obs)
+                    assert_exact_int(row["this_requested_days"], 1)
+                    assert_exact_int(row["last_observed_days"], last_obs)
+                    assert_exact_int(row["last_requested_days"], 1)
+                    assert_optional_number(row["this_value"], this_val)
+                    assert_optional_number(row["last_value"], last_val)
+    ensure_local_server.assert_not_called()
+    get_cli_gateway.assert_not_called()
+    gateway.complete.assert_not_called()
+    gateway.complete.assert_not_awaited()
+    gateway.client.chat.completions.create.assert_not_called()
+    gateway.client.chat.completions.create.assert_not_awaited()
+
+
 def test_true_zero_comparison_is_an_observed_value_with_arithmetic_delta(db):
     record(db, "HKQuantityTypeIdentifierStepCount", "2026-05-25 00:00", 0)
     record(db, "HKQuantityTypeIdentifierStepCount", "2026-06-01 00:00", 100)
@@ -440,8 +576,9 @@ def test_comparison_projection_carries_rounded_coverage_facts_only():
         "route": ["private"],
         "source_name": "private",
     }
-    result = narration_projection("Compare HRV", "get_comparison", {"metrics": [row]})
-    fact = result["facts"]["metrics"][0]
+    facts = narration_projection("Compare HRV", "get_comparison", {"metrics": [row]})["facts"]
+    assert isinstance(facts, dict)  # Typed as object at the provider boundary.
+    [fact] = facts["metrics"]  # One input row projects to exactly one compact fact.
     assert fact["this_value"] == 36 and fact["last_value"] == 25 and fact["delta"] == 10
     assert fact["direction_tone"] == "neutral" and fact["this_observed_days"] == 4
     assert not {"raw_records", "route", "source_name"} & fact.keys()
@@ -455,7 +592,9 @@ def test_comparison_projection_carries_rounded_coverage_facts_only():
         "Show my sleep stages from 2026-06-01 to 2026-06-07",
         "Show deep sleep last week",
         "Show core sleep last week",
-        "How long was I asleep last week?",
+        "How long was I asleep and awake last week?",
+        "How much time was I asleep per night last week?",
+        "How much time was I asleep including awake and in-bed records last week?",
         "Show awake time last week",
         "Show inbed time last week",
         "Show in-bed time last week",
@@ -474,6 +613,151 @@ async def test_unsupported_sleep_category_wording_stays_local(db, question):
     assert response.data["reason"] == "unsupported"
     assert "coverage" in response.data["text"]
     assert "not supported" in response.data["text"]
+    client.chat.completions.create.assert_not_called()
+
+
+def _sentinel_client():
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=AssertionError("provider denied"))
+    return client
+
+
+@pytest.mark.parametrize(
+    ("question", "dates"),
+    [
+        ("How much time was I asleep last week?", ("2026-06-08", "2026-06-14")),
+        ("How long was I asleep last week?", ("2026-06-08", "2026-06-14")),
+        ("How much actual sleep did I get last week?", ("2026-06-08", "2026-06-14")),
+        ("How much did I actually sleep last week?", ("2026-06-08", "2026-06-14")),
+        ("How much time was I asleep daily last week?", ("2026-06-08", "2026-06-14")),
+        ("How much actual sleep did I get in May 2026 by week?", ("2026-05-01", "2026-05-31")),
+        ("How much real sleep did I get?", None),
+        ("Show my time asleep from 2026-06-01 to 2026-06-07", ("2026-06-01", "2026-06-07")),
+        ("Show my time asleep from 0001-01-02 to 9999-12-30", ("0001-01-02", "9999-12-30")),
+        ("Show my time asleep from 0001-01-01 to 2026-06-07", None),
+        ("Show my time asleep from 2026-06-01 to 9999-12-31", None),
+        ("How much time was I asleep in May?", None),
+    ],
+)
+async def test_time_asleep_requests_point_to_measured_asleep_time(db, question, dates):
+    client = _sentinel_client()
+    response = await ChatOrchestrator(client=client, conn=db).answer(
+        question, data_profile=profile()
+    )
+    text = response.data["text"]
+    assert response.template_id == "fallback" and response.data["reason"] == "unsupported"
+    assert "Measured asleep time" in text and "Measured Sleep Stages" in text
+    assert "records labeled asleep" in text and "Custom" not in text
+    assert "coverage" not in text and ":" not in text and ";" not in text and len(text) < 240
+    if dates:
+        assert f"set Start to {dates[0]} and End to {dates[1]}, then select Apply." in text
+    else:
+        assert "Start" not in text and "Apply" not in text
+    client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("question", "dates"),
+    [
+        ("How much time was I asleep in May 2026?", None),
+        ("How much actual sleep did I get last week?", None),
+        ("Show my time asleep from 2026-06-01 to 2026-06-07", ("2026-06-01", "2026-06-07")),
+        ("Show my time asleep from 0001-01-01 to 2026-06-07", None),
+    ],
+)
+async def test_time_asleep_before_an_import_names_only_explicit_dates(db, question, dates):
+    empty = DataProfile(first_date=None, latest_date=None, workout_types=(), metrics=())
+    client = _sentinel_client()
+    response = await ChatOrchestrator(client=client, conn=db).answer(question, data_profile=empty)
+    text = response.data["text"]
+    assert response.data["reason"] == "unsupported" and "Measured asleep time" in text
+    assert "Custom" not in text and ":" not in text and ";" not in text and len(text) < 240
+    if dates:
+        assert f"set Start to {dates[0]} and End to {dates[1]}, then select Apply." in text
+    else:
+        assert "Start" not in text and "Apply" not in text
+    client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("question", "reason", "kept", "prof"),
+    [
+        ("How much did I sleep?", "clarification_needed", "time awake or in bed", None),
+        ("How much did I sleep last week?", "clarification_needed", "time awake or in bed", None),
+        (
+            "How many hours did I sleep in May 2026?",
+            "clarification_needed",
+            "Measured asleep",
+            None,
+        ),
+        ("Is my actual sleep healthy?", "unsupported", "Ask for a sleep trend", None),
+        (
+            "How much actual sleep did I get from my watch?",
+            "clarification_needed",
+            "date range",
+            None,
+        ),
+        (
+            "How much actual sleep did I get from my watch?",
+            "clarification_needed",
+            "date range",
+            DataProfile(first_date=None, latest_date=None, workout_types=(), metrics=()),
+        ),
+        (
+            "How much actual sleep did I get daily in May 2026 by week?",
+            "clarification_needed",
+            "grouping interval",
+            None,
+        ),
+        (
+            "How much did I sleep daily and weekly last week?",
+            "clarification_needed",
+            "grouping interval",
+            None,
+        ),
+        (
+            "How much did I sleep over the last 7 days?",
+            "clarification_needed",
+            "Import data",
+            DataProfile(first_date=None, latest_date=None, workout_types=(), metrics=()),
+        ),
+    ],
+)
+async def test_other_sleep_amount_wording_never_becomes_a_figure(db, question, reason, kept, prof):
+    client = _sentinel_client()
+    response = await ChatOrchestrator(client=client, conn=db).answer(
+        question, data_profile=prof or profile()
+    )
+    text = response.data["text"]
+    assert response.template_id == "fallback" and response.data["reason"] == reason
+    assert kept in text and "Custom" not in text and ":" not in text and ";" not in text
+    assert len(text) < 240
+    client.chat.completions.create.assert_not_called()
+
+
+async def test_whole_month_sleep_total_unions_once_and_regroups_by_week(db):
+    sleep = "HKCategoryTypeIdentifierSleepAnalysis"
+    # UTC rows. Sun 6 Feb 2028 23:00 to Mon 07:00 SGT holds a Monday record from another source.
+    record(db, sleep, "2028-02-06 15:00", end="2028-02-06 23:00", label="AsleepCore")
+    record(db, sleep, "2028-02-06 16:30", end="2028-02-06 22:00", source="Phone", label="Asleep")
+    # Leap day 23:00 to 1 Mar 06:30 SGT stays in February. A record starting 1 Mar does not.
+    record(db, sleep, "2028-02-29 15:00", end="2028-02-29 22:30", label="InBed")
+    record(db, sleep, "2028-02-29 17:00", end="2028-02-29 21:00", label="AsleepCore")
+    client, leap = _sentinel_client(), profile(latest=date(2028, 3, 1))
+    month = await ChatOrchestrator(client=client, conn=db).answer(
+        "How much sleep did I get in February 2028?", data_profile=leap
+    )
+    series = [(p["bucket"], p["value"], p.get("record_start_days")) for p in month.data["series"]]
+    assert month.template_id == "trend_chart" and series == [("2028-02", 15.5, 3)]
+    parent = plan_local_question("How much sleep did I get from 2028-02-01 to 2028-02-29?", leap)
+    assert parent is not None and parent["arguments"]["granularity"] == "month"
+    context = FollowupContext("ds", parent["tool_name"], parent["arguments"])
+    weekly = resolve_followup("By week", [context], "ds")
+    assert weekly == {**parent, "arguments": {**parent["arguments"], "granularity": "week"}}
+    assert weekly is not None
+    _template, data = dispatch_tool(weekly["tool_name"], weekly["arguments"], db, "sleep")
+    # Weekly rows count the overlapping Monday record again, so they sum to 21 h, not 15.5 h.
+    assert [p["value"] for p in data["series"]] == [8, 5.5, None, None, 7.5]
     client.chat.completions.create.assert_not_called()
 
 

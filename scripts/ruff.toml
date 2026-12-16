@@ -1,0 +1,14 @@
+extend = "../backend/pyproject.toml"
+# Keep the default width historically used by the root pre-commit formatter.
+line-length = 88
+extend-exclude = ["**/browser-acceptance/artifacts"]
+
+[lint.pycodestyle]
+# Allow the same unbreakable lines as the backend.
+max-line-length = 100
+
+[lint.isort]
+known-first-party = ["app"]
+
+[lint.extend-per-file-ignores]
+"**/browser-acceptance/self_test.py" = ["S101"]  # Synthetic safety assertions.

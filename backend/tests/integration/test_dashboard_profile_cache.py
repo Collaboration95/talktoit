@@ -156,7 +156,7 @@ def test_cold_miss_coalesces_concurrent_panels(
     _isolated_state: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Concurrent cold panels share one profile scan instead of each paying for it."""
-    _activate()
+    activated_id = _activate()
     dashboard_cache.clear_dashboard_cache()
     scan_started = threading.Event()
     release = threading.Event()
@@ -171,7 +171,7 @@ def test_cold_miss_coalesces_concurrent_panels(
 
     monkeypatch.setattr(dashboard_cache, "get_data_profile", slow_profile)
 
-    def worker() -> object:
+    def worker() -> dashboard_cache.DashboardContext:
         conn = duckdb.connect(":memory:")
         ingest(str(FIXTURE), conn)
         try:
@@ -190,7 +190,12 @@ def test_cold_miss_coalesces_concurrent_panels(
         results = [future.result(timeout=20) for future in futures]
 
     assert calls["n"] == 1
-    assert all(result.profile is results[0].profile for result in results)
+    assert all(
+        result.profile is results[0].profile
+        and result.active is not None
+        and result.active.id == activated_id
+        for result in results
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -241,3 +246,46 @@ async def test_capabilities_windowed_still_scans_live_but_reuses_global_cache(
     second_global = await client.get("/api/dashboard/capabilities")
     assert second_global.status_code == 200
     assert second_global.json()["capabilities"] == first.json()["capabilities"]
+
+
+def test_concurrent_capability_readers_share_scans_but_never_mutable_results(monkeypatch):
+    from app.db.queries import CapabilitiesGlobal
+
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[bool] = []
+
+    def slow_scan(_conn, has_text):
+        calls.append(has_text)
+        started.set()
+        assert release.wait(timeout=10)
+        return CapabilitiesGlobal(
+            record_health={"steps": {"rows": 1, "numeric": 1, "text": 0}},
+            counts={"workouts": 3, "activity_summaries": 2},
+            usable_counts={"workouts": 3, "activity_summaries": 1},
+        )
+
+    monkeypatch.setattr(dashboard_cache, "get_global_capabilities", slow_scan)
+
+    def read(dataset_id: str | None = "synthetic", has_text: bool = True):
+        with duckdb.connect(":memory:") as conn:
+            return dashboard_cache.resolve_global_capabilities(conn, dataset_id, has_text)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(read) for _ in range(4)]
+        assert started.wait(timeout=5)
+        release.set()
+        results = [future.result(timeout=10) for future in futures]
+    assert calls == [True]
+    results[0].record_health["steps"]["numeric"] = 0
+    results[0].counts["workouts"] = 100
+    results[0].usable_counts["activity_summaries"] = 0
+    for value in [*results[1:], read()]:
+        assert value.record_health["steps"]["numeric"] == 1
+        assert value.counts["workouts"] == 3
+        assert value.usable_counts["activity_summaries"] == 1
+    read(has_text=False)
+    read(dataset_id="next")
+    read(dataset_id=None)
+    read(dataset_id=None)
+    assert calls == [True, False, True, True, True]

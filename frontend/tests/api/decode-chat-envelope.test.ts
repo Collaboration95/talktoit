@@ -69,3 +69,148 @@ it('preserves additive comparison coverage and legacy workout rows', () => {
     expect(decodeChatEnvelope(envelope)).toEqual(envelope)
   }
 })
+
+describe('decodeChatEnvelope followup_suggestions', () => {
+  const env = (meta: Record<string, unknown> = {}, template_id = 'trend_chart') => ({
+    template_id,
+    data: {},
+    narrative: 'Measured daily steps.',
+    metadata: {
+      api_version: 'v1',
+      provenance: 'deterministic_local',
+      dataset_version_id: 'ds_1',
+      turn_id: 'tr_1',
+      ...meta,
+    },
+  })
+
+  it.each<[string, string, string[]]>([
+    ['period_summary', 'deterministic_local', ['Compare to previous period']],
+    ['ranked_list', 'semantic_cached', ['Only rides', 'Only strength workouts', 'Only runs']],
+    ['trend_chart', 'remote_planned', ['By month', 'By day']],
+    ['trend_chart', 'cached', ['By week']],
+  ])('keeps %s suggestions from %s in server order', (template, provenance, hints) => {
+    const input = [...hints]
+    const decoded = decodeChatEnvelope(env({ provenance, followup_suggestions: input }, template))
+    input.push('By week')
+    expect(decoded?.metadata?.followup_suggestions).toEqual(hints)
+  })
+
+  it('still rejects an invalid envelope when suggestions are present', () => {
+    for (const meta of [{ api_version: 'v2' }, { provenance: 'bogus' }, { turn_id: 123 }]) {
+      expect(decodeChatEnvelope(env({ ...meta, followup_suggestions: ['By week'] }))).toBeNull()
+    }
+  })
+
+  it.each<unknown>([
+    null,
+    [],
+    'By week',
+    ['By day', 'By week', 'By month', 'Only runs'],
+    ['By week', 'By week'],
+    ['By week', 'By year'],
+    ['By week', 123],
+    ['toString'],
+    [' By week'],
+    ['by week'],
+    Object.assign([], { 1: 'By week' }),
+  ])('ignores invalid suggestions (case %#) and preserves the answer', (bad) => {
+    const decoded = decodeChatEnvelope(env({ followup_suggestions: bad }))
+    expect(decoded).toStrictEqual(env())
+  })
+
+  it.each<[Record<string, unknown>, string?]>([
+    [{}, 'fallback'],
+    [{}, 'future_template'],
+    [{}, 'toString'],
+    [{ provenance: 'unknown' }],
+    [{ provenance: 'fallback' }],
+    [{ turn_id: undefined }],
+    [{ turn_id: 'cv_1' }],
+    [{ turn_id: `tr_${'a'.repeat(126)}` }],
+    [{ dataset_version_id: undefined }],
+    [{ dataset_version_id: 'other_1' }],
+    [{ dataset_version_id: 'ds_a/b' }],
+  ])('omits suggestions for ineligible metadata %j or template %s', (meta, template) => {
+    const input = env({ followup_suggestions: ['By week'], ...meta }, template)
+    const decoded = decodeChatEnvelope(input)
+    expect(decoded).toEqual(env(meta, template))
+    expect(decoded?.metadata).not.toHaveProperty('followup_suggestions')
+  })
+})
+
+describe('decodeChatEnvelope resolved_parent_turn_id', () => {
+  const env = (meta: Record<string, unknown> = {}, template_id = 'comparison') => ({
+    template_id,
+    data: {},
+    narrative: 'Measured comparison.',
+    metadata: {
+      api_version: 'v1',
+      provenance: 'deterministic_local',
+      dataset_version_id: 'ds_1',
+      turn_id: 'tr_2',
+      ...meta,
+    },
+  })
+
+  it.each<[string, string]>([
+    ['comparison', 'deterministic_local'],
+    ['recent_workouts', 'cached'],
+    ['trend_chart', 'semantic_cached'],
+  ])('preserves valid resolved_parent_turn_id for %s from %s', (template, provenance) => {
+    const decoded = decodeChatEnvelope(
+      env({ provenance, resolved_parent_turn_id: 'tr_1' }, template),
+    )
+    expect(decoded?.metadata?.resolved_parent_turn_id).toBe('tr_1')
+  })
+
+  it('still rejects an invalid envelope when resolved_parent_turn_id is present', () => {
+    for (const meta of [{ api_version: 'v2' }, { provenance: 'bogus' }, { turn_id: 123 }]) {
+      expect(decodeChatEnvelope(env({ ...meta, resolved_parent_turn_id: 'tr_1' }))).toBeNull()
+    }
+  })
+
+  it.each<unknown>([
+    null,
+    undefined,
+    '',
+    ' ',
+    123,
+    {},
+    ['tr_1'],
+    ' tr_1',
+    'tr_1 ',
+    'local-turn-1',
+    'cv_1',
+    'tr_a/b',
+    `tr_${'a'.repeat(126)}`,
+    'tr_2', // self-reference
+  ])('ignores malformed or self-referencing resolved_parent_turn_id (case %#)', (bad) => {
+    const decoded = decodeChatEnvelope(env({ resolved_parent_turn_id: bad }))
+    expect(decoded).toStrictEqual(env())
+    expect(decoded?.metadata).not.toHaveProperty('resolved_parent_turn_id')
+  })
+
+  it.each<[Record<string, unknown>, string?]>([
+    [{}, 'fallback'],
+    [{}, 'future_template'],
+    [{}, 'toString'],
+    [{ provenance: 'remote_planned' }],
+    [{ provenance: 'unknown' }],
+    [{ provenance: 'fallback' }],
+    [{ turn_id: undefined }],
+    [{ turn_id: null }],
+    [{ turn_id: 'cv_2' }],
+    [{ dataset_version_id: undefined }],
+    [{ dataset_version_id: null }],
+    [{ dataset_version_id: 'other_1' }],
+  ])(
+    'omits resolved_parent_turn_id for ineligible metadata %j or template %s',
+    (meta, template) => {
+      const input = env({ resolved_parent_turn_id: 'tr_1', ...meta }, template)
+      const decoded = decodeChatEnvelope(input)
+      expect(decoded).toEqual(env(meta, template))
+      expect(decoded?.metadata).not.toHaveProperty('resolved_parent_turn_id')
+    },
+  )
+})

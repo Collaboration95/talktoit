@@ -8,12 +8,24 @@ export const METRICS = Object.freeze([
   "volume_response_plus_two_frames_ms",
   "first_chart_locator_upper_bound_ms",
 ]);
+const IDENTITY = [
+  "mode",
+  "role",
+  "chat_resume",
+  "production_head",
+  "harness_sha256",
+];
 const keys = (value, expected) =>
   assert.deepEqual(
     Object.keys(value).sort(),
     [...expected].sort(),
     "report-closed-keys",
   );
+const hex = (value, length) =>
+  typeof value === "string" &&
+  value.length === length &&
+  /^[a-f0-9]+$/.test(value);
+const sum = (values) => values.reduce((a, b) => a + b, 0);
 export function summarize(values) {
   assert.ok(
     values.length > 0 && values.every((v) => Number.isFinite(v) && v >= 0),
@@ -53,26 +65,30 @@ export function browserReport(identity, trials) {
   validateReport(report);
   return report;
 }
+// Every published identity value is closed. Mode, role and restore come from
+// fixed sets and both digests must be lowercase hex of their exact length.
+export function validateIdentity(identity) {
+  assert.ok(
+    ["functional", "qualification"].includes(identity.mode),
+    "report-mode",
+  );
+  assert.ok(["main", "reference"].includes(identity.role), "report-role");
+  assert.ok([0, 1].includes(identity.chat_resume), "report-chat-resume");
+  assert.ok(hex(identity.production_head, 40), "report-head");
+  assert.ok(hex(identity.harness_sha256, 64), "report-harness");
+  return identity;
+}
 export function validateReport(report) {
   keys(report, [
     "schema_version",
-    "mode",
-    "role",
-    "production_head",
-    "harness_sha256",
+    ...IDENTITY,
     "samples",
     "warmups",
     "trials",
     "measurements",
   ]);
   assert.equal(report.schema_version, 1, "report-version");
-  assert.ok(
-    ["functional", "qualification"].includes(report.mode),
-    "report-mode",
-  );
-  assert.ok(["main", "reference"].includes(report.role), "report-role");
-  assert.match(report.production_head, /^[a-f0-9]{40}$/, "report-head");
-  assert.match(report.harness_sha256, /^[a-f0-9]{64}$/, "report-harness");
+  validateIdentity(report);
   const formal = report.mode === "qualification";
   assert.equal(report.samples, formal ? 20 : 1, "report-samples");
   assert.equal(report.warmups, formal ? 2 : 0, "report-warmups");
@@ -81,43 +97,8 @@ export function validateReport(report) {
     report.samples + report.warmups,
     "report-trial-count",
   );
-  for (const [index, row] of report.trials.entries()) {
-    keys(row, ["ordinal", "retained", "metrics", "errors", "phase_requests"]);
-    assert.equal(row.ordinal, index + 1, "report-ordinal");
-    assert.equal(
-      row.retained,
-      index >= report.warmups,
-      "report-warmup-membership",
-    );
-    keys(row.metrics, formal ? METRICS : []);
-    for (const n of Object.values(row.metrics))
-      assert.ok(Number.isFinite(n) && n >= 0, "report-metric");
-    validateNumeric(row.errors);
-    assert.ok(
-      Object.entries(row.errors)
-        .filter(([name]) => !["requests", "endpoints"].includes(name))
-        .every(([, value]) => value === 0),
-      "report-normal-zero-errors",
-    );
-    assert.deepEqual(
-      row.phase_requests,
-      {
-        mount: 9,
-        toggle: report.role === "reference" ? 8 : 1,
-        scope: 8,
-        cached_chat: 0,
-        cached_dashboard: 9,
-      },
-      "report-exact-phase-requests",
-    );
-    assert.equal(
-      Object.values(row.phase_requests).reduce((a, b) => a + b, 0),
-      Object.entries(row.errors.endpoints)
-        .filter(([key]) => key !== "other")
-        .reduce((n, [, value]) => n + value, 0),
-      "report-request-ledger-reconciliation",
-    );
-  }
+  for (const [index, row] of report.trials.entries())
+    validateTrial(row, index, report);
   keys(report.measurements, formal ? METRICS : []);
   if (formal)
     for (const name of METRICS)
@@ -131,7 +112,70 @@ export function validateReport(report) {
   return report;
 }
 
-export function failureReport(identity, stage, completed, errors) {
+// Validate one finished trial against the declared run identity. Expected
+// counts come from role and chat_resume, never from the observed ledger.
+export function validateTrial(row, index, identity) {
+  validateIdentity(identity);
+  const formal = identity.mode === "qualification";
+  const reference = identity.role === "reference";
+  keys(row, ["ordinal", "retained", "metrics", "errors", "phase_requests"]);
+  assert.equal(row.ordinal, index + 1, "report-ordinal");
+  assert.equal(
+    row.retained,
+    index >= (formal ? 2 : 0),
+    "report-warmup-membership",
+  );
+  keys(row.metrics, formal ? METRICS : []);
+  for (const n of Object.values(row.metrics))
+    assert.ok(Number.isFinite(n) && n >= 0, "report-metric");
+  const { requests, endpoints, ...errors } = validateNumeric(row.errors);
+  assert.ok(
+    Object.values(errors).every((value) => value === 0),
+    "report-normal-zero-errors",
+  );
+  assert.deepEqual(
+    row.phase_requests,
+    {
+      mount: 9,
+      toggle: reference ? 8 : 1,
+      scope: 8,
+      cached_chat: identity.chat_resume,
+      cached_dashboard: 9,
+    },
+    "report-exact-phase-requests",
+  );
+  const { other, ...panels } = endpoints;
+  assert.equal(
+    sum(Object.values(row.phase_requests)),
+    sum(Object.values(panels)),
+    "report-request-ledger-reconciliation",
+  );
+  // Status is read at mount, remount and a declared restore. Volume and every
+  // reference panel are read four times, other main panels three times.
+  assert.ok(
+    Object.entries(panels).every(
+      ([name, n]) =>
+        n ===
+        (name === "status"
+          ? 2 + identity.chat_resume
+          : name === "volume" || reference
+            ? 4
+            : 3),
+    ) && requests === sum(Object.values(panels)) + other,
+    "report-exact-endpoint-requests",
+  );
+  return row;
+}
+
+// Validate a finished trial while its ledger is still open. A failure then
+// keeps the ledger for the public receipt and the report stage.
+export function acceptTrial(trials, row, identity, ledger) {
+  validateTrial(row, trials.length, identity);
+  trials.push(row);
+  ledger.close();
+}
+
+export function failureReport(identity, stage, completed, errors, attempted) {
   const stages = [
     "start",
     "cold_chat",
@@ -141,9 +185,19 @@ export function failureReport(identity, stage, completed, errors) {
     "scope",
     "cached_chat",
     "cached_dashboard",
+    "trial_checks",
+    "report",
   ];
   assert.ok(stages.includes(stage), "report-failure-stage");
+  validateIdentity(identity);
   validateNumeric(errors);
+  // Only a report failure can follow the last accepted trial. Any other
+  // failure belongs to the next attempted trial, and none is invented.
+  assert.ok(
+    attempted === completed.length + 1 ||
+      (stage === "report" && attempted === completed.length && attempted > 0),
+    "report-attempted-trial",
+  );
   const report = {
     schema_version: 1,
     ...identity,
@@ -151,15 +205,12 @@ export function failureReport(identity, stage, completed, errors) {
     failed_stage: stage,
     completed_trials: completed.length,
     completed_retained: completed.filter((r) => r.retained).length,
-    attempted_trial: completed.length + 1,
+    attempted_trial: attempted,
     errors,
   };
   keys(report, [
     "schema_version",
-    "mode",
-    "role",
-    "production_head",
-    "harness_sha256",
+    ...IDENTITY,
     "status",
     "failed_stage",
     "completed_trials",

@@ -1,5 +1,14 @@
 import { checkedFetch } from '@/api/checked-fetch'
 
+export type DatasetGeneration = string | null
+
+export interface DashboardResource {
+  dataset_version_id?: string | null | undefined
+  state?: 'success' | 'empty' | 'unavailable' | 'stale' | 'error' | undefined
+}
+
+export type DashboardResourceObserver = (resource: DashboardResource | null | undefined) => void
+
 export interface ActivityRingDay {
   date: string
   energy_kj: number | null
@@ -20,6 +29,8 @@ export interface WorkoutSummary {
   energy_burned_kj: number | null
   source_name: string
   fingerprint: string
+  /** Present and true only when a validated opted-in archive GPS route is saved. */
+  has_saved_route?: true
 }
 
 export interface TrendPoint {
@@ -32,29 +43,27 @@ export interface TrendResponse {
   metric_unit: string
   granularity: string
   series: TrendPoint[]
+  resource?: DashboardResource | null | undefined
 }
 
-export interface TrainingVolumeBucket {
+interface TrainingVolumeMetrics {
+  duration_minutes: number
+  distance_meters: number
+  energy_kj: number
+}
+
+export interface TrainingVolumeTotals extends TrainingVolumeMetrics {
+  sessions: number
+  /** Count workouts with a reading, including recorded zeros. Absent on older servers. */
+  measured?: TrainingVolumeMetrics
+}
+
+export interface TrainingVolumeBucket extends TrainingVolumeTotals {
   bucket: string
-  sessions: number
-  duration_minutes: number
-  distance_meters: number
-  energy_kj: number
 }
 
-export interface TrainingVolumeTotals {
-  sessions: number
-  duration_minutes: number
-  distance_meters: number
-  energy_kj: number
-}
-
-export interface TrainingVolumeActivity {
+export interface TrainingVolumeActivity extends TrainingVolumeTotals {
   activity_type: string
-  sessions: number
-  duration_minutes: number
-  distance_meters: number
-  energy_kj: number
 }
 
 export interface TrainingVolumeResponse {
@@ -62,6 +71,7 @@ export interface TrainingVolumeResponse {
   totals: TrainingVolumeTotals
   series: TrainingVolumeBucket[]
   by_activity: TrainingVolumeActivity[]
+  resource?: DashboardResource | null | undefined
 }
 
 export interface SleepStagesResponse {
@@ -69,6 +79,7 @@ export interface SleepStagesResponse {
   stages_hours: Record<string, number>
   stage_data_available: boolean
   message: string
+  resource?: DashboardResource | null | undefined
 }
 
 export interface CapabilityFlag {
@@ -79,19 +90,37 @@ export interface CapabilityFlag {
 
 export interface DatasetStatus {
   readiness: 'ready' | 'no_active_import'
-  dataset: { coverage_start: string | null; coverage_end: string | null } | null
+  dataset: {
+    id?: string | null | undefined
+    coverage_start: string | null
+    coverage_end: string | null
+  } | null
 }
 
-export interface DashboardScope {
+export interface DashboardDateScope {
   start?: string
   end?: string
+}
+
+export interface DashboardScope extends DashboardDateScope {
   activityType?: string
   source?: string
+}
+
+/** A first-page snapshot covering the full date window, before pagination. */
+export interface WorkoutFilters {
+  activity_counts: Record<string, number>
+  sources: string[]
+  total: number
+  all_activities: number
+  truncated: boolean
 }
 
 export interface WorkoutsPage {
   workouts: WorkoutSummary[]
   next_cursor: string | null
+  filters?: WorkoutFilters | null
+  resource?: DashboardResource | null | undefined
 }
 
 // R1-01: Workout detail types
@@ -118,7 +147,13 @@ export interface WorkoutDetail {
   elevation_ascent_meters: number | null
   source_name: string
   gps_route: GpsRoute | null
-  route?: { state: 'available' | 'missing' | 'invalid'; message: string }
+  route_elevations_m?: number[] | null
+  route_elapsed_s?: number[] | null
+  /** Strictly increasing indices in [1, n-1] starting each subsequent recorded GPS part. */
+  route_segment_starts?: number[]
+  /** Cumulative source GPX metres at displayed points (0.1 m precision); emitted only when sampled. */
+  route_track_distance_m?: number[]
+  route?: { state: 'available' | 'missing' | 'invalid' | 'excluded'; message: string }
   metadata: KeyValuePair[]
   route_summary?: {
     point_count: number
@@ -132,28 +167,67 @@ export interface WorkoutDetail {
       max_latitude: number
     }
   } | null
+  resource?: DashboardResource | null | undefined
 }
 
-function withScope(path: string, scope: DashboardScope = {}): string {
-  const params = new URLSearchParams()
-  if (scope.start) params.set('start', scope.start)
-  if (scope.end) params.set('end', scope.end)
-  if (scope.activityType) params.set('activity_type', scope.activityType)
-  if (scope.source) params.set('source', scope.source)
+function parseDatasetGeneration(value: unknown): DatasetGeneration | undefined {
+  if (value === null) return null
+  if (typeof value === 'string' && value.length > 0) return value
+  return undefined
+}
+
+export function getResourceDatasetGeneration(
+  resource?: DashboardResource | null,
+): DatasetGeneration | undefined {
+  return parseDatasetGeneration(resource?.dataset_version_id)
+}
+
+/** Read a known dataset generation (`string` id or `null` for no active import); `undefined` means absent metadata. */
+export function getResponseDatasetGeneration(value: unknown): DatasetGeneration | undefined {
+  if (!value || typeof value !== 'object' || !('resource' in value)) return undefined
+  return getResourceDatasetGeneration((value as { resource?: DashboardResource | null }).resource)
+}
+
+export function getStatusDatasetGeneration(status: DatasetStatus): DatasetGeneration | undefined {
+  if (status.dataset === null || status.readiness === 'no_active_import') return null
+  return parseDatasetGeneration(status.dataset.id)
+}
+
+function buildUrl(path: string, params: URLSearchParams): string {
   const query = params.toString()
   return query ? `${path}?${query}` : path
 }
 
+function dateParams(scope: DashboardDateScope = {}): URLSearchParams {
+  const params = new URLSearchParams()
+  if (scope.start) params.set('start', scope.start)
+  if (scope.end) params.set('end', scope.end)
+  return params
+}
+
+function scopeParams(scope: DashboardScope = {}): URLSearchParams {
+  const params = dateParams(scope)
+  if (scope.activityType) params.set('activity_type', scope.activityType)
+  if (scope.source) params.set('source', scope.source)
+  return params
+}
+
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const response = await checkedFetch(url, signal ? { signal } : undefined)
+  return response.json() as Promise<T>
+}
+
 export async function fetchSummary(
-  scope?: DashboardScope,
+  scope?: DashboardDateScope,
   signal?: AbortSignal,
+  onResource?: DashboardResourceObserver,
 ): Promise<ActivityRingDay[]> {
-  const r = await checkedFetch(
-    withScope('/api/dashboard/summary', scope),
-    signal ? { signal } : undefined,
-  )
-  const d = (await r.json()) as { days: ActivityRingDay[] }
-  return d.days
+  const data = await fetchJson<{
+    days: ActivityRingDay[]
+    resource?: DashboardResource | null
+  }>(buildUrl('/api/dashboard/summary', dateParams(scope)), signal)
+  onResource?.(data.resource)
+  return data.days
 }
 
 export async function fetchWorkouts(
@@ -161,28 +235,20 @@ export async function fetchWorkouts(
   cursor?: string,
   signal?: AbortSignal,
 ): Promise<WorkoutsPage> {
-  const params = new URLSearchParams()
+  const params = scopeParams(scope)
   if (cursor) params.set('cursor', cursor)
-  const suffix = params.toString()
-  const path = withScope('/api/dashboard/workouts', scope)
-  const url = suffix ? `${path}${path.includes('?') ? '&' : '?'}${suffix}` : path
-  const r = await checkedFetch(url, signal ? { signal } : undefined)
-  return r.json() as Promise<WorkoutsPage>
+  return fetchJson<WorkoutsPage>(buildUrl('/api/dashboard/workouts', params), signal)
 }
 
 export async function fetchTrend(
   endpoint: 'steps' | 'heart' | 'sleep',
   granularity = 'day',
-  scope?: DashboardScope,
+  scope?: DashboardDateScope,
   signal?: AbortSignal,
 ): Promise<TrendResponse> {
-  const scoped = withScope(`/api/dashboard/${endpoint}`, scope)
-  const separator = scoped.includes('?') ? '&' : '?'
-  const r = await checkedFetch(
-    `${scoped}${separator}granularity=${granularity}`,
-    signal ? { signal } : undefined,
-  )
-  return r.json() as Promise<TrendResponse>
+  const params = dateParams(scope)
+  params.set('granularity', granularity)
+  return fetchJson<TrendResponse>(buildUrl(`/api/dashboard/${endpoint}`, params), signal)
 }
 
 export async function fetchTrainingVolume(
@@ -190,53 +256,50 @@ export async function fetchTrainingVolume(
   granularity: 'week' | 'month' = 'week',
   signal?: AbortSignal,
 ): Promise<TrainingVolumeResponse> {
-  const scoped = withScope('/api/dashboard/volume', scope)
-  const separator = scoped.includes('?') ? '&' : '?'
-  const r = await checkedFetch(
-    `${scoped}${separator}granularity=${granularity}`,
-    signal ? { signal } : undefined,
-  )
-  return r.json() as Promise<TrainingVolumeResponse>
+  const params = scopeParams(scope)
+  params.set('granularity', granularity)
+  return fetchJson<TrainingVolumeResponse>(buildUrl('/api/dashboard/volume', params), signal)
 }
 
 export async function fetchSleepStages(
-  scope?: DashboardScope,
+  scope?: DashboardDateScope,
   signal?: AbortSignal,
 ): Promise<SleepStagesResponse> {
-  const r = await checkedFetch(
-    withScope('/api/dashboard/sleep/stages', scope),
-    signal ? { signal } : undefined,
+  return fetchJson<SleepStagesResponse>(
+    buildUrl('/api/dashboard/sleep/stages', dateParams(scope)),
+    signal,
   )
-  return r.json() as Promise<SleepStagesResponse>
 }
 
 export async function fetchCapabilities(
-  scope?: DashboardScope,
+  scope?: DashboardDateScope,
   signal?: AbortSignal,
+  onResource?: DashboardResourceObserver,
 ): Promise<CapabilityFlag[]> {
-  const r = await checkedFetch(
-    withScope('/api/dashboard/capabilities', scope),
-    signal ? { signal } : undefined,
-  )
-  const d = (await r.json()) as { capabilities: CapabilityFlag[] }
-  return d.capabilities
+  const data = await fetchJson<{
+    capabilities: CapabilityFlag[]
+    resource?: DashboardResource | null
+  }>(buildUrl('/api/dashboard/capabilities', dateParams(scope)), signal)
+  onResource?.(data.resource)
+  return data.capabilities
 }
 
 export async function fetchDatasetStatus(signal?: AbortSignal): Promise<DatasetStatus> {
-  const r = await checkedFetch('/api/status', signal ? { signal } : undefined)
-  return r.json() as Promise<DatasetStatus>
+  return fetchJson<DatasetStatus>('/api/status', signal)
 }
 
-/** Fetch full detail for a single workout (R1-01). */
+/**
+ * Fetch full detail for a single workout (R1-01). A `dataset` pin makes the server
+ * refuse the request, before reading any route, unless that import is still active.
+ */
 export async function fetchWorkoutDetail(
   id: number,
   fingerprint?: string,
   signal?: AbortSignal,
+  dataset?: string,
 ): Promise<WorkoutDetail> {
-  const params = fingerprint ? `?fingerprint=${encodeURIComponent(fingerprint)}` : ''
-  const r = await checkedFetch(
-    `/api/dashboard/workouts/${id}${params}`,
-    signal ? { signal } : undefined,
-  )
-  return r.json() as Promise<WorkoutDetail>
+  const params = new URLSearchParams()
+  if (fingerprint) params.set('fingerprint', fingerprint)
+  if (dataset) params.set('dataset', dataset)
+  return fetchJson<WorkoutDetail>(buildUrl(`/api/dashboard/workouts/${id}`, params), signal)
 }

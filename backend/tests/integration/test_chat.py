@@ -8,22 +8,29 @@ synthetic fixture — per ENGINEERING §2.4 (never mock the database).
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import duckdb
 import pytest
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from app.db.data_profile import DataProfile
+from app.ingest.archive_routes import read_archive_route, store_archive_routes
 from app.ingest.coordinator import ingest_v2 as ingest
-from app.llm.cache_keys import snapshot_plan
+from app.llm.cache_keys import generation_identity, snapshot_plan
 from app.llm.orchestrator import ChatOrchestrator
 from app.main import create_app
 from app.state.app_state import AppStateRepository
 from tests.dataset_support import fixture_connection
 
-FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "sample.xml"
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+FIXTURE = FIXTURES / "sample.xml"
+ROUTE_FIXTURE = FIXTURES / "route.gpx"
 
 
 @pytest.fixture
@@ -73,6 +80,27 @@ def _make_stub_client(tool_name: str, args: dict[str, Any], narrative: str) -> M
     return client
 
 
+def _override_deps(app: FastAPI, db: duckdb.DuckDBPyConnection, stub_client: MagicMock) -> None:
+    """Serve the seeded DB and the deterministic provider stub to the chat route."""
+    from app.api.chat import _get_conn, _get_gateway
+    from app.llm.provider_gateway import ProviderGateway
+
+    def conn() -> Iterator[duckdb.DuckDBPyConnection]:
+        yield from fixture_connection(db)
+
+    app.dependency_overrides[_get_conn] = conn
+    app.dependency_overrides[_get_gateway] = lambda: ProviderGateway(
+        stub_client, mode="remote_planning_and_narration"
+    )
+
+
+def _stored_plan_json(repository: AppStateRepository, conversation_id: str) -> str:
+    """Return the newest turn's saved plan, which an answered chat turn must record."""
+    plan_json = repository.get_turns(conversation_id)[-1]["canonical_plan_json"]
+    assert isinstance(plan_json, str)
+    return plan_json
+
+
 # ---------------------------------------------------------------------------
 # Orchestrator tests
 # ---------------------------------------------------------------------------
@@ -95,6 +123,7 @@ async def test_get_last_workout_returns_workout_card(
     assert response.data["duration_minutes"] == pytest.approx(45.5)
     assert "Running" in response.narrative
     assert "8.5 km" in response.narrative
+    assert "min_duration_minutes" not in response.data
     assert response.metadata.provenance == "deterministic_local"
     client.chat.completions.create.assert_not_awaited()
 
@@ -185,6 +214,33 @@ async def test_planner_receives_local_coverage_instead_of_computer_date(
     assert "Available workout types:" in planner_prompt
     assert "Running" in planner_prompt
     assert "Traditional Strength Training" in planner_prompt
+
+
+@pytest.mark.parametrize(
+    ("latest", "rule"),
+    [
+        # A past day that can never be the computer's date.
+        (date(2000, 6, 10), "5. The local dataset is current through 2000-06-10;"),
+        (None, "5. No dated local day is known; never use the computer clock,"),
+    ],
+)
+async def test_prompts_never_take_today_from_the_computer_clock(
+    db: duckdb.DuckDBPyConnection, monkeypatch: pytest.MonkeyPatch, latest, rule
+) -> None:
+    """Without a dated local day, neither prompt may fall back to the clock."""
+    client = _make_stub_client("get_last_workout", {"activity_type": "Running"}, "Narrative.")
+    monkeypatch.setattr("app.llm.orchestrator.plan_local_question", lambda *_args: None)
+    orchestrator = ChatOrchestrator(client=client, conn=db)  # type: ignore[arg-type]
+    profile = DataProfile(latest, latest, ("Running",), ())
+
+    await orchestrator.answer("What is my most recent workout?", data_profile=profile)
+
+    planner, narrative = (
+        call.kwargs["messages"][0]["content"]
+        for call in client.chat.completions.create.await_args_list
+    )
+    assert rule in narrative
+    assert date.today().isoformat() not in planner + narrative
 
 
 async def test_get_top_workouts_returns_ranked_list(
@@ -329,33 +385,23 @@ async def test_chat_endpoint_integration(
     )
 
     app = create_app()
-
-    # Override the DB dependency with the seeded in-memory DB
-    from app.api.chat import _get_conn
-
-    app.dependency_overrides[_get_conn] = lambda: (yield from fixture_connection(db))
-
-    # Override the app-owned gateway with the deterministic provider stub.
-    from app.api.chat import _get_gateway
-    from app.llm.provider_gateway import ProviderGateway
-
-    app.dependency_overrides[_get_gateway] = lambda: ProviderGateway(
-        stub_client, mode="remote_planning_and_narration"
-    )
+    _override_deps(app, db, stub_client)
 
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post("/api/chat", json={"question": "show my last run"})
+            long_resp = await client.post("/api/chat", json={"question": "Show my last long run"})
     finally:
         app.dependency_overrides.clear()
 
-    assert resp.status_code == 200
-    body = resp.json()
-    assert "template_id" in body
-    assert "data" in body
-    assert "narrative" in body
-    assert body["template_id"] == "workout_card"
+    assert resp.status_code == 200 and long_resp.status_code == 200
+    body, long_body = resp.json(), long_resp.json()
+    assert "template_id" in body and "data" in body and "narrative" in body
+    assert body["template_id"] == "workout_card" and "min_duration_minutes" not in body["data"]
+    assert long_body["template_id"] == "workout_card"
+    assert long_body["data"]["min_duration_minutes"] == 30
+    assert long_body["narrative"] == body["narrative"]
 
 
 async def test_chat_endpoint_persists_executed_remote_plan(
@@ -381,13 +427,7 @@ async def test_chat_endpoint_persists_executed_remote_plan(
         "get_last_workout", {"activity_type": "Running"}, "Test narrative."
     )
     app = create_app()
-    from app.api.chat import _get_conn, _get_gateway
-    from app.llm.provider_gateway import ProviderGateway
-
-    app.dependency_overrides[_get_conn] = lambda: (yield from fixture_connection(db))
-    app.dependency_overrides[_get_gateway] = lambda: ProviderGateway(
-        stub_client, mode="remote_planning_and_narration"
-    )
+    _override_deps(app, db, stub_client)
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -403,12 +443,12 @@ async def test_chat_endpoint_persists_executed_remote_plan(
 
     assert response.status_code == 200
     assert response.json()["metadata"]["turn_id"]
-    turns = repository.get_turns(conversation_id)
-    assert json.loads(turns[-1]["canonical_plan_json"]) == snapshot_plan(
+    assert json.loads(_stored_plan_json(repository, conversation_id)) == snapshot_plan(
         {
             "tool_name": "get_last_workout",
             "arguments": {"activity_type": "Running"},
-        }
+        },
+        generation_id=generation_identity(repository.get_provider_config()),
     )
 
 
@@ -451,13 +491,7 @@ async def test_scoped_daily_followup_preserves_selected_trend_metric(
     )
     stub_client = _make_stub_client("get_fallback_answer", {"text": "unused"}, "unused")
     app = create_app()
-    from app.api.chat import _get_conn, _get_gateway
-    from app.llm.provider_gateway import ProviderGateway
-
-    app.dependency_overrides[_get_conn] = lambda: (yield from fixture_connection(db))
-    app.dependency_overrides[_get_gateway] = lambda: ProviderGateway(
-        stub_client, mode="remote_planning_and_narration"
-    )
+    _override_deps(app, db, stub_client)
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -474,7 +508,75 @@ async def test_scoped_daily_followup_preserves_selected_trend_metric(
 
     assert response.status_code == 200
     assert response.json()["metadata"]["provenance"] == "deterministic_local"
-    stored_plan = json.loads(repository.get_turns(conversation_id)[-1]["canonical_plan_json"])
+    stored_plan = json.loads(_stored_plan_json(repository, conversation_id))
     assert stored_plan["arguments"]["metric_id"] == "HKQuantityTypeIdentifierRestingHeartRate"
     assert stored_plan["arguments"]["granularity"] == "day"
     stub_client.chat.completions.create.assert_not_awaited()
+
+
+async def test_chat_workout_card_and_narrator_never_disclose_route_timing(
+    db: duckdb.DuckDBPyConnection,
+) -> None:
+    """Stored route timing and parts stay off workout_card payloads and real narrator prompts."""
+    route_bytes = (
+        ROUTE_FIXTURE.read_bytes()
+        .replace(b"2026-06-05", b"2135-06-05")
+        .replace(
+            b'</trkpt>\n      <trkpt lat="1.3545"', b'</trkpt></trkseg><trkseg><trkpt lat="1.3545"'
+        )
+    )
+    assert store_archive_routes(db, lambda _ref: route_bytes) == 2
+    saved = read_archive_route(db, 1)
+    assert saved and saved.track and saved.track.elapsed_s == [0.0, 60.0, 120.0]
+    assert saved.track.segment_starts == (2,)
+    client = _make_stub_client("get_last_workout", {"activity_type": "Running"}, "Test narrative.")
+    orchestrator = ChatOrchestrator(client=client, conn=db)  # type: ignore[arg-type]
+
+    response = await orchestrator.answer("Tell me about a running session", local_plan_checked=True)
+    assert response.template_id == "workout_card"
+    calls = client.chat.completions.create.await_args_list
+    assert len(calls) == 2
+    prompts = json.dumps([call.kwargs["messages"] for call in calls])
+    assert "gps_route" not in prompts
+    for surface in (response.model_dump_json(), prompts):
+        for token in (
+            "elapsed_s",
+            "route_elevations_m",
+            "segment_starts",
+            "2135-06-05",
+            "[0.0,60.0,120.0]",
+        ):
+            assert token not in surface.replace(" ", "")
+
+
+async def test_chat_never_discloses_sampled_route_parts_or_track_distance(
+    db: duckdb.DuckDBPyConnection,
+) -> None:
+    """A stored, sampled two-part route keeps its parts and track distances out of chat."""
+    points = "".join(
+        f'<trkpt lat="{1.35 + i * 1e-4 + (3e-5 if i % 4 < 2 else 0):.6f}" '
+        f'lon="{103.8 + i * 1e-4:.6f}"/>' + ("</trkseg><trkseg>" if i == 299 else "")
+        for i in range(600)
+    )
+    route_bytes = (
+        '<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>'
+        f"{points}</trkseg></trk></gpx>"
+    ).encode()
+    assert store_archive_routes(db, lambda _ref: route_bytes) == 2
+    saved = read_archive_route(db, 1)
+    assert saved and saved.track and saved.track.segment_starts == (250,)
+    distances = saved.track.track_distance_m
+    assert distances is not None and len(distances) == 500
+    client = _make_stub_client("get_last_workout", {"activity_type": "Running"}, "Test narrative.")
+    orchestrator = ChatOrchestrator(client=client, conn=db)  # type: ignore[arg-type]
+
+    response = await orchestrator.answer("Tell me about a running session", local_plan_checked=True)
+    assert response.template_id == "workout_card"
+    prompts = json.dumps(
+        [c.kwargs["messages"] for c in client.chat.completions.create.await_args_list]
+    )
+    sample = ",".join(str(value) for value in distances[1:4])
+    assert "gps_route" not in prompts and '"gps_route":null' in response.model_dump_json()
+    for surface in (response.model_dump_json(), prompts):
+        for token in ("segment_starts", "track_distance", sample):
+            assert token not in surface.replace(" ", "")

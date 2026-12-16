@@ -1,6 +1,6 @@
 [project]
 name = "tti-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "tti (talk-to-it) — backend ingestion and LLM tool orchestration"
 requires-python = ">=3.12"
 dependencies = [
@@ -8,7 +8,7 @@ dependencies = [
     "uvicorn[standard]>=0.34.0",
     "lxml>=5.3.0",
     "duckdb>=1.1.0",
-    "pydantic>=2.10.0",
+    "pydantic>=2.12.0",
     "httpx>=0.28.0",
     "openai>=1.58.0",
     "aiofiles>=25.1.0",
@@ -53,7 +53,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ANN", "D", "S101"]
-# GPX files are user-owned local files, not untrusted input.
+# Explicit GPX parser settings disable entity resolution and network access.
 "app/ingest/gpx.py" = ["S320"]
 
 [tool.ruff.lint.pydocstyle]

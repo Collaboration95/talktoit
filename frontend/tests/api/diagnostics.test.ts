@@ -41,9 +41,7 @@ describe('diagnostics API', () => {
   })
 
   it('clears diagnostics and returns the deleted count', async () => {
-    server.use(
-      http.delete('/api/diagnostics', () => HttpResponse.json({ cleared: 3 })),
-    )
+    server.use(http.delete('/api/diagnostics', () => HttpResponse.json({ cleared: 3 })))
     await expect(clearDiagnostics()).resolves.toBe(3)
   })
 

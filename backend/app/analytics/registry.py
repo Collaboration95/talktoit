@@ -4,27 +4,76 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.analytics.metric_catalog import METRIC_CATALOG
+from app.db.data_profile import SQL_ACTIVITY_SUMMARY_DAY_KEY
+from app.db.queries import energy_to_kj_sql
 from app.models.templates import (
+    AverageMetricId,
     ComparisonData,
+    MetricAverageData,
     PeriodSummaryData,
     RankedListData,
+    RecentWorkoutsData,
+    StepTotalData,
+    StrictIsoDate,
     TrendChartData,
     WorkoutCardData,
+    metric_average_day_count,
+    step_total_day_count,
+    validate_date_pair,
 )
 
-_SQL_ACTIVITY_SUMMARY = """
-SELECT date_components, active_energy_burned, active_energy_burned_goal,
-       apple_exercise_time, apple_exercise_time_goal,
-       apple_stand_hours, apple_stand_hours_goal
-FROM activity_summaries
-WHERE date_components >= ? AND date_components <= ?
+if TYPE_CHECKING:
+    import duckdb
+
+_ACTIVITY_SUMMARY_ENERGY_KJ_SQL = energy_to_kj_sql(
+    unit="active_energy_burned_unit", value="active_energy_burned"
+)
+_ACTIVITY_SUMMARY_ENERGY_GOAL_KJ_SQL = energy_to_kj_sql(
+    unit="active_energy_burned_unit", value="active_energy_burned_goal"
+)
+
+
+def _non_negative_finite_sql(column: str, *, normalize_zero: bool = True) -> str:
+    """Return a closed SQL expression keeping finite non-negative readings."""
+    result = f"{column} + 0.0" if normalize_zero else column
+    return f"CASE WHEN isfinite({column}) AND {column} >= 0 THEN {result} END"
+
+
+# Unit-conversion fragments are closed module-level constants; date bounds
+# remain bound parameters in execute() calls.
+_SQL_ACTIVITY_SUMMARY = f"""
+SELECT
+    date_components,
+    CASE WHEN isfinite(raw_energy) AND raw_energy >= 0 AND isfinite(energy_kj) AND energy_kj >= 0
+        THEN energy_kj + 0.0 END,
+    CASE WHEN isfinite(raw_energy_goal) AND raw_energy_goal >= 0
+              AND isfinite(energy_goal_kj) AND energy_goal_kj >= 0
+        THEN energy_goal_kj + 0.0 END,
+    {_non_negative_finite_sql("apple_exercise_time")},
+    {_non_negative_finite_sql("apple_exercise_time_goal")},
+    {_non_negative_finite_sql("apple_stand_hours", normalize_zero=False)},
+    {_non_negative_finite_sql("apple_stand_hours_goal", normalize_zero=False)}
+FROM (
+    SELECT
+        date_components,
+        active_energy_burned AS raw_energy,
+        active_energy_burned_goal AS raw_energy_goal,
+        {_ACTIVITY_SUMMARY_ENERGY_KJ_SQL} AS energy_kj,
+        {_ACTIVITY_SUMMARY_ENERGY_GOAL_KJ_SQL} AS energy_goal_kj,
+        apple_exercise_time,
+        apple_exercise_time_goal,
+        apple_stand_hours,
+        apple_stand_hours_goal
+    FROM activity_summaries
+    WHERE date_components >= ? AND date_components <= ? AND {SQL_ACTIVITY_SUMMARY_DAY_KEY}
+)
 ORDER BY date_components DESC
-"""
+"""  # noqa: S608
 
 type ActivitySummaryRow = tuple[
     str,
@@ -84,6 +133,23 @@ class RankedWorkoutsInput(BaseModel):
     n: int = Field(default=5, ge=1, le=100)
     start: date | None = None
     end: date | None = None
+
+
+class RecentWorkoutsInput(BaseModel):
+    """Validated local chronological recent-workouts request after activity resolution."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    activity_type: str | None = Field(default=None, max_length=160, pattern=r"\S")
+    n: int = Field(default=5, ge=1, le=20)
+    start: StrictIsoDate | None = None
+    end: StrictIsoDate | None = None
+
+    @model_validator(mode="after")
+    def ordered_date_pair(self) -> RecentWorkoutsInput:
+        """Require both inclusive local date bounds or neither."""
+        validate_date_pair(self.start, self.end)
+        return self
 
 
 class PeriodSummaryInput(BaseModel):
@@ -151,6 +217,33 @@ class MetricTrendInput(BaseModel):
         if value not in _TREND_METRIC_IDS:
             raise ValueError(f"Unsupported metric: {value}")
         return value
+
+
+class StepTotalInput(BaseModel):
+    """Validated inclusive local period of 2 to 366 days for one step total."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    start: StrictIsoDate
+    end: StrictIsoDate
+
+    @model_validator(mode="after")
+    def bounded_period(self) -> StepTotalInput:
+        """Require an ordered, queryable period within the supported day count."""
+        step_total_day_count(self.start, self.end)
+        return self
+
+
+class MetricAverageInput(StepTotalInput):
+    """Validated metric for one average over the same kind of period as a step total."""
+
+    metric_id: AverageMetricId
+
+    @model_validator(mode="after")
+    def bounded_period(self) -> MetricAverageInput:
+        """Require an ordered, queryable period of 2 to 366 days for the average."""
+        metric_average_day_count(self.start, self.end)
+        return self
 
 
 class ActivitySummaryInput(BaseModel):
@@ -245,6 +338,22 @@ QUERY_REGISTRY: dict[str, QueryDefinition] = {
         "compact_facts",
         RankedWorkoutsInput,
     ),
+    "recent_workouts": QueryDefinition(
+        "recent_workouts",
+        "v1",
+        "Asia/Singapore",
+        "mixed",
+        ("workouts", "workout_statistics"),
+        "not_found",
+        "success",
+        "unavailable",
+        ("activity_type", "n", "start", "end"),
+        ("workouts",),
+        "Recent workouts are selected from distinct local workout rows after activity resolution.",
+        "Each workout contributes once in descending (start_date, id) order.",
+        "none",
+        RecentWorkoutsInput,
+    ),
     "period_summary": QueryDefinition(
         "period_summary",
         "v1",
@@ -317,6 +426,39 @@ QUERY_REGISTRY: dict[str, QueryDefinition] = {
         "Catalog aggregation defines sum versus average per metric.",
         "compact_facts",
         MetricTrendInput,
+    ),
+    "step_total": QueryDefinition(
+        "step_total",
+        "v1",
+        "Asia/Singapore",
+        "count",
+        ("records",),
+        "no_matching_data",
+        "success",
+        "unavailable",
+        ("start", "end"),
+        ("steps",),
+        "Counted step rows from every imported source are summed as recorded by local start day.",
+        "Sums the daily metric_trend step series once; days without records are not estimated.",
+        "none",
+        StepTotalInput,
+    ),
+    "metric_average": QueryDefinition(
+        "metric_average",
+        "v1",
+        "Asia/Singapore",
+        "metric_specific",
+        ("records",),
+        "no_matching_data",
+        "success",
+        "unavailable",
+        ("metric_id", "start", "end"),
+        ("steps", "resting_hr", "hrv"),
+        "Readings in supported units from every imported source, by local start day.",
+        "Steps average daily sums, and resting HR and HRV average readings. "
+        "A day without a usable reading is missing, never 0.",
+        "none",
+        MetricAverageInput,
     ),
     "activity_summary": QueryDefinition(
         "activity_summary",
@@ -393,6 +535,32 @@ def execute_metric_trend(conn: object, values: dict[str, object]) -> TrendChartD
     )
 
 
+def execute_step_total(conn: object, values: dict[str, object]) -> StepTotalData | None:
+    """Total one period's daily step trend, or return ``None`` when no day has data."""
+    from app.db import queries
+
+    args = StepTotalInput.model_validate(values)
+    daily = execute_metric_trend(
+        conn, {"metric_id": "steps", "granularity": "day", "start": args.start, "end": args.end}
+    )
+    return queries.step_total_from_daily_trend(daily, args.start, args.end)
+
+
+def execute_metric_average(
+    conn: duckdb.DuckDBPyConnection, values: dict[str, object]
+) -> MetricAverageData | None:
+    """Average one metric over one period, or return ``None`` when no day has usable data."""
+    from app.db import queries
+
+    args = MetricAverageInput.model_validate(values)
+    return queries.get_metric_average(
+        conn,
+        args.metric_id,
+        args.start,
+        args.end,
+    )
+
+
 def execute_period_summary(conn: object, values: dict[str, object]) -> PeriodSummaryData:
     """Validate and execute the registry-owned training period summary."""
     from app.db import queries
@@ -448,6 +616,20 @@ def execute_ranked_workouts(conn: object, values: dict[str, object]) -> RankedLi
         conn,  # type: ignore[arg-type]
         args.activity_type,
         args.metric,
+        n=args.n,
+        start=args.start,
+        end=args.end,
+    )
+
+
+def execute_recent_workouts(conn: object, values: dict[str, object]) -> RecentWorkoutsData | None:
+    """Validate and execute one local chronological recent-workouts query."""
+    from app.db import queries
+
+    args = RecentWorkoutsInput.model_validate(values)
+    return queries.get_recent_workouts(
+        conn,  # type: ignore[arg-type]
+        activity_type=args.activity_type,
         n=args.n,
         start=args.start,
         end=args.end,

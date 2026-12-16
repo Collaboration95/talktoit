@@ -3,39 +3,48 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import sqlite3
 import time
 import uuid
-from collections.abc import Generator, Mapping
+from collections.abc import AsyncGenerator, Generator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
 import duckdb
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.deps import get_app_state_repository, get_diagnostics_repository
-from app.db.async_worker import await_worker
+from app.db.async_worker import await_worker, run_db_worker
 from app.db.connection import connection_dataset, dataset_snapshot, snapshot_for_connection
 from app.db.data_profile import DataProfile, get_data_profile
 from app.db.dataset_lifecycle import DatasetBusyError, DatasetRecoveryError
+from app.llm.answer_metadata import bind_answer_metadata
 from app.llm.cache_keys import (
     build_cache_key,
     generation_identity,
     snapshot_plan,
     trusted_snapshot_plan,
 )
-from app.llm.cache_policy import cacheable_envelope, cacheable_response
-from app.llm.followups import FollowupContext, followup_disambiguation, resolve_followup
+from app.llm.cache_policy import (
+    cacheable_envelope,
+    cacheable_response,
+    exact_cache_eligible,
+    hydrate_cached_response,
+    reuse_for_plan,
+    shares_plan_text,
+    stored_provenance,
+)
+from app.llm.followup_history import UNUSABLE_PARENT_MESSAGE, resolve_conversation_followup
+from app.llm.followups import followup_clarification
 from app.llm.local_planner import plan_local_question
 from app.llm.orchestrator import ChatOrchestrator
 from app.llm.provider_gateway import (
     ProviderGateway,
     ProviderUnavailableError,
     get_gateway_for_config,
-    make_provider_gateway,
 )
 from app.llm.semantic_candidates import candidates_enabled, evaluate
 from app.models.chat import ChatRequest, ChatResponse, ResponseMetadata
@@ -66,30 +75,6 @@ def _get_conn() -> Generator[duckdb.DuckDBPyConnection, None, None]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _get_gateway(request: Request) -> ProviderGateway:
-    """Return a gateway matching the persisted provider config.
-
-    The provider choice is persisted in SQLite so a ``PUT /api/settings/provider``
-    takes effect on the next request without a process restart. The lifespan
-    still owns a single gateway for the ``/health``-probe fast path, but the
-    chat path always resolves the current config. Test overrides of this
-    dependency (``app.dependency_overrides[_get_gateway]``) bypass this
-    resolution so integrations can inject a stub.
-    """
-    try:
-        repo = getattr(request.app.state, "app_state_repository", None)
-        if repo is None:
-            repo = AppStateRepository()
-            with contextlib.suppress(Exception):
-                repo.migrate()
-        config = repo.get_provider_config()
-        return get_gateway_for_config(config)
-    except Exception:
-        logger.debug("_get_gateway: fallback to lifespan gateway", exc_info=True)
-        gateway = getattr(request.app.state, "provider_gateway", None)
-        return gateway if gateway is not None else make_provider_gateway()
-
-
 def _problem(
     status_code: int,
     code: ErrorCode,
@@ -99,6 +84,36 @@ def _problem(
     """Build one safe error envelope for every failure after validation."""
     detail = ProblemDetail(code=code, message=message, request_id=request_id)
     return HTTPException(status_code=status_code, detail=detail.model_dump(mode="json"))
+
+
+def _provider_problem() -> HTTPException:
+    """Fail closed if the current provider permissions cannot be confirmed."""
+    return _problem(
+        503,
+        "provider_unavailable",
+        "Chat settings are temporarily unavailable. Try again or check Settings.",
+        f"req_{uuid.uuid4().hex[:12]}",
+    )
+
+
+def _provider_config(
+    repository: AppStateRepository = Depends(get_app_state_repository),  # noqa: B008
+) -> dict[str, str]:
+    """Resolve settings once on a worker, shared by both request dependencies."""
+    try:
+        return repository.get_provider_config()
+    except Exception as exc:
+        raise _provider_problem() from exc
+
+
+def _get_gateway(
+    config: dict[str, str] = Depends(_provider_config),  # noqa: B008
+) -> ProviderGateway:
+    """Use the same settings as the cache, never a previous gateway on failure."""
+    try:
+        return get_gateway_for_config(config)
+    except Exception as exc:
+        raise _provider_problem() from exc
 
 
 def _plan_mode(response: ChatResponse, cached: bool, disambiguated: bool) -> str:
@@ -126,15 +141,19 @@ class _ChatPreparation:
     repository: AppStateRepository
     pending_turn_id: str | None
     active: DatasetVersion | None
+    cache_identity: str
     cache_key: str
     canonical_key: str | None
     use_exact_cache: bool
     followup_plan: dict[str, Any] | None
+    resolved_parent_turn_id: str | None
     canonical_plan: dict[str, Any] | None
     data_profile: DataProfile | None
     cache_hit: bool
     disambiguated: bool
     response: ChatResponse | None
+    replayed_provenance: str | None = None
+    committed: bool = False
 
 
 @dataclass
@@ -156,6 +175,8 @@ def _prepare_chat(
     repository: AppStateRepository,
     diagnostics: DiagnosticsBuffer | DiagnosticsRepository | None = None,
     handle: _PendingTurnHandle | None = None,
+    *,
+    cache_identity: str | None = None,
 ) -> _ChatPreparation:
     """Run every blocking local read/write for one request on a worker thread.
 
@@ -179,6 +200,7 @@ def _prepare_chat(
         diagnostics: Request-scoped diagnostics collector, if available.
         handle: Optional channel that publishes the pending turn id as soon as
             it is committed, so a cancelled request can still finish it.
+        cache_identity: Identity of the settings used to create the request gateway.
 
     Returns:
         The prepared state; ``response`` is set when no provider call is
@@ -187,8 +209,8 @@ def _prepare_chat(
     pending_turn_id: str | None = None
     data_profile: DataProfile | None = None
     with repository.session() as store:
-        provider_config = repository.get_provider_config(conn=store)
-        cache_identity = generation_identity(provider_config)
+        if cache_identity is None:
+            cache_identity = generation_identity(repository.get_provider_config(conn=store))
         active = connection_dataset(conn, repository)
         if request.conversation_id:
             conversation = repository.get_conversation(request.conversation_id, conn=store)
@@ -209,94 +231,76 @@ def _prepare_chat(
     if handle is not None:
         handle.turn_id = pending_turn_id
     cache_key = build_cache_key("exact", request.question, generation_identity=cache_identity)
-    use_exact_cache = request.parent_turn_id is None
+    is_followup_request = (
+        request.parent_turn_id is not None or followup_clarification(request.question) is not None
+    )
+    use_exact_cache = exact_cache_eligible(request.question, parent_turn_id=request.parent_turn_id)
     cached: str | None = None
     canonical_plan: dict[str, Any] | None = None
+    replayed_provenance: str | None = None
+    # An exact hit replays this question's own answer; plan-keyed hits are reworded.
+    response: ChatResponse | None = None
     if active is not None and request.cache_mode != "fresh" and use_exact_cache:
         entry = repository.get_cached_entry(cache_key, active.id)
         if entry is not None:
             candidate, canonical_plan = entry
             if cacheable_envelope(candidate):
                 cached = candidate
+                replayed_provenance = stored_provenance(candidate)
     canonical_key: str | None = None
     followup_plan: dict[str, Any] | None = None
+    resolved_parent_turn_id: str | None = None
     disambiguation: str | None = None
     if cached is None:
         # ── Cache miss: only this path pays for the profile scan ────────
         data_profile = get_data_profile(conn)
         local_plan = plan_local_question(request.question, data_profile)
-        if request.conversation_id and active is not None:
-            conversation = repository.get_conversation(request.conversation_id)
-            if conversation and conversation.get("dataset_version_id") == active.id:
-                turns = (
-                    [
-                        repository.get_conversation_turn(
-                            request.conversation_id, request.parent_turn_id
-                        )
-                    ]
-                    if request.parent_turn_id
-                    else repository.conversation_plan_turns(request.conversation_id)
-                )
-                contexts: list[FollowupContext] = []
-                for turn in turns:
-                    if turn is None:
-                        continue
-                    raw_plan = turn.get("canonical_plan_json")
-                    if not trusted_snapshot_plan(raw_plan):
-                        if request.parent_turn_id:
-                            disambiguation = (
-                                "This earlier answer cannot be reused safely. "
-                                "Ask a complete question about the current import."
-                            )
-                        continue
-                    if not isinstance(raw_plan, str):
-                        continue
-                    try:
-                        plan = json.loads(raw_plan)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(plan, dict) and isinstance(plan.get("arguments"), dict):
-                        contexts.append(
-                            FollowupContext(
-                                active.id,
-                                str(plan.get("tool_name", "")),
-                                dict(plan["arguments"]),
-                                str(turn.get("id")),
-                                str(turn.get("question", "")),
-                            )
-                        )
-                followup_plan = resolve_followup(request.question, contexts, active.id)
-                if followup_plan is None and disambiguation is None:
-                    disambiguation = followup_disambiguation(request.question, contexts, active.id)
-        # An explicitly selected parent answer is stronger context than a
-        # generic local parse.  For example, "daily instead" has no
-        # metric of its own; letting the local planner win can silently
-        # substitute its default metric instead of editing the selected
-        # trend.  Only use this precedence when the follow-up resolver
-        # recognized the scoped request; otherwise preserve normal local
-        # planning for a new question.
-        canonical_plan = followup_plan or local_plan
-        canonical_key = (
-            build_cache_key("canonical", canonical_plan, generation_identity=cache_identity)
-            if canonical_plan
-            else None
-        )
-        if active is not None and canonical_key and request.cache_mode != "fresh":
-            hit = repository.get_cached_entry(canonical_key, active.id)
-            if hit is not None:
-                candidate, cached_plan = hit
-                if cacheable_envelope(candidate):
-                    cached, canonical_plan = candidate, cached_plan
+        if is_followup_request and request.conversation_id and active is not None:
+            followup = resolve_conversation_followup(
+                repository,
+                request.conversation_id,
+                active.id,
+                request.question,
+                parent_turn_id=request.parent_turn_id,
+                local_plan=local_plan,
+            )
+            followup_plan = followup.plan
+            disambiguation = followup.clarification
+            resolved_parent_turn_id = followup.resolved_parent_turn_id
+        elif request.parent_turn_id is not None:
+            disambiguation = UNUSABLE_PARENT_MESSAGE
+        if disambiguation is None:
+            # An explicitly selected parent answer is stronger context than a
+            # generic local parse.  For example, "daily instead" has no
+            # metric of its own; letting the local planner win can silently
+            # substitute its default metric instead of editing the selected
+            # trend.  Only use this precedence when the follow-up resolver
+            # recognized the scoped request; otherwise preserve normal local
+            # planning for a new question.
+            canonical_plan = followup_plan or local_plan
+            canonical_key = (
+                build_cache_key("canonical", canonical_plan, generation_identity=cache_identity)
+                if canonical_plan
+                else None
+            )
+            if active is not None and canonical_key and request.cache_mode != "fresh":
+                hit = repository.get_cached_entry(canonical_key, active.id)
+                if hit is not None:
+                    candidate, cached_plan = hit
+                    response = reuse_for_plan(
+                        candidate, cached_plan, canonical_plan, data_profile, provenance="cached"
+                    )
+                    if response is not None:
+                        cached, canonical_plan = candidate, cached_plan
     else:
         canonical_key = (
             build_cache_key("canonical", canonical_plan, generation_identity=cache_identity)
             if canonical_plan
             else None
         )
-    response: ChatResponse | None = None
     if cached is not None:
-        response = ChatResponse.model_validate_json(cached)
-        response.metadata.provenance = "cached"
+        if response is None:
+            response = hydrate_cached_response(cached, provenance="cached")
     else:
         # Stage 2.5: local semantic candidates after exact/canonical miss.
         # Reuse a prior answer only when its stored canonical intent is
@@ -305,6 +309,7 @@ def _prepare_chat(
             active is not None
             and request.cache_mode != "fresh"
             and request.parent_turn_id is None
+            and disambiguation is None
             and canonical_plan is not None
             and candidates_enabled()
         ):
@@ -313,7 +318,9 @@ def _prepare_chat(
                 active,
                 request.question,
                 canonical_plan,
+                generation_id=cache_identity,
                 diagnostics=diagnostics,
+                profile=data_profile,
             )
             if response is not None:
                 cached = response.model_dump_json()  # cache-parity outcomes
@@ -333,15 +340,18 @@ def _prepare_chat(
         repository=repository,
         pending_turn_id=pending_turn_id,
         active=active,
+        cache_identity=cache_identity,
         cache_key=cache_key,
         canonical_key=canonical_key,
         use_exact_cache=use_exact_cache,
         followup_plan=followup_plan,
+        resolved_parent_turn_id=resolved_parent_turn_id,
         canonical_plan=canonical_plan,
         data_profile=data_profile,
         cache_hit=cached is not None,
         disambiguated=disambiguation is not None,
         response=response,
+        replayed_provenance=replayed_provenance,
     )
 
 
@@ -366,56 +376,61 @@ def _finalize_chat(
         started_at: Monotonic start time for the diagnostics event.
         diagnostics: Request-scoped diagnostics collector, if available.
     """
-    # A completed conversation turn is the only safe parent reference for a
-    # future bounded follow-up. It is assigned before serialization so the
-    # live browser and restored history agree on the same server identifier.
-    if prepared.pending_turn_id is not None:
-        response.metadata.turn_id = prepared.pending_turn_id
     active = prepared.active
-    if active is not None:
-        response.metadata.dataset_version_id = active.id
-        response.metadata.coverage_start = active.coverage_start
-        response.metadata.coverage_end = active.coverage_end
-        response.metadata.generated_at = active.activated_at
-    encoded = response.model_dump_json()
+    cacheable = (
+        active is not None
+        and request.cache_mode != "fresh"
+        and not prepared.disambiguated
+        and prepared.followup_plan is None
+        and cacheable_response(response)
+    )
+    cache_payload = bind_answer_metadata(
+        response,
+        active=active,
+        turn_id=prepared.pending_turn_id,
+        resolved_parent_turn_id=prepared.resolved_parent_turn_id,
+        plan=prepared.canonical_plan,
+        profile=prepared.data_profile,
+        cacheable=cacheable,
+    )
+    turn_payload = response.model_dump_json() if request.conversation_id else None
     with prepared.repository.session() as store:
-        cacheable = (
-            active is not None
-            and request.cache_mode != "fresh"
-            and not prepared.disambiguated
-            and prepared.followup_plan is None
-            and cacheable_response(response)
-        )
-        if cacheable:
-            if active is None:
-                raise RuntimeError("Active dataset disappeared before cache write")
+        if cache_payload is not None and active is not None:
             if prepared.use_exact_cache:
                 prepared.repository.put_cached_response(
                     prepared.cache_key,
                     active.id,
-                    encoded,
+                    cache_payload,
                     canonical_plan=prepared.canonical_plan,
                     conn=store,
                 )
-            if prepared.canonical_key is not None:
+            if prepared.canonical_key is not None and shares_plan_text(
+                response, prepared.replayed_provenance
+            ):
                 prepared.repository.put_cached_response(
                     prepared.canonical_key,
                     active.id,
-                    encoded,
+                    cache_payload,
                     canonical_plan=prepared.canonical_plan,
                     conn=store,
                 )
-        if request.conversation_id:
+        if turn_payload is not None:
             if not prepared.pending_turn_id:
                 raise RuntimeError("Pending chat turn is missing")
+            persisted_plan = (
+                None
+                if prepared.disambiguated
+                else snapshot_plan(prepared.canonical_plan, generation_id=prepared.cache_identity)
+            )
             if not prepared.repository.finish_turn(
                 prepared.pending_turn_id,
-                response_json=encoded,
+                response_json=turn_payload,
                 cache_outcome=response.metadata.provenance,
-                canonical_plan=snapshot_plan(prepared.canonical_plan),
+                canonical_plan=persisted_plan,
                 conn=store,
             ):
                 raise RuntimeError("Pending chat turn could not be completed")
+    prepared.committed = True
     _record_chat_event(
         diagnostics,
         started_at,
@@ -427,11 +442,28 @@ def _finalize_chat(
     )
 
 
+@asynccontextmanager
+async def _request_diagnostics(
+    repository: DiagnosticsRepository,
+) -> AsyncGenerator[DiagnosticsBuffer]:
+    """Persist the staged events off the loop, without masking the request outcome."""
+    buffer = repository.buffer()
+    try:
+        yield buffer
+    finally:
+        try:
+            await run_db_worker(buffer.flush)
+        except Exception:
+            # Neither a locked diagnostics store nor its path belongs in the response.
+            logger.warning("chat.diagnostics_flush_failed")
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
     conn: duckdb.DuckDBPyConnection = Depends(_get_conn),  # noqa: B008
     gateway: ProviderGateway = Depends(_get_gateway),  # noqa: B008
+    provider_config: dict[str, str] = Depends(_provider_config),  # noqa: B008
     repository: AppStateRepository = Depends(get_app_state_repository),  # noqa: B008
     diagnostics_repository: DiagnosticsRepository = Depends(  # noqa: B008
         get_diagnostics_repository
@@ -450,6 +482,7 @@ async def chat(
         request: The incoming chat request with a ``question`` field.
         conn: FastAPI dependency-injected DuckDB connection.
         gateway: App-owned optional remote-provider gateway.
+        provider_config: The same request-scoped settings used to resolve the gateway.
         repository: App-owned process-scoped app-state repository.
         diagnostics_repository: App-owned process-scoped diagnostics repository.
 
@@ -479,13 +512,20 @@ async def chat(
     prepare_task: asyncio.Task[_ChatPreparation] | None = None
     request_id = request.request_id or f"req_{uuid.uuid4().hex[:12]}"
     started_at = time.perf_counter()
+    cache_identity = generation_identity(provider_config)
     try:
-        with diagnostics_repository.buffer() as diagnostics:
+        async with _request_diagnostics(diagnostics_repository) as diagnostics:
             # Shield the off-thread prephase so a cancellation cannot abandon a
             # pending turn the worker is still committing.
             task = asyncio.create_task(
                 asyncio.to_thread(
-                    _prepare_chat, request, conn, repository, diagnostics, pending_handle
+                    _prepare_chat,
+                    request,
+                    conn,
+                    repository,
+                    diagnostics,
+                    pending_handle,
+                    cache_identity=cache_identity,
                 )
             )
             prepare_task = task
@@ -513,14 +553,21 @@ async def chat(
                 # The model may have resolved a plan only after the prephase.
                 # Persist/cache the exact validated plan it actually executed,
                 # rather than the prephase's absent guess.
+                if (
+                    prepared.resolved_parent_turn_id is not None
+                    and orchestrator.executed_plan != prepared.followup_plan
+                ):
+                    prepared.resolved_parent_turn_id = None
                 if orchestrator.executed_plan is not None:
                     prepared.canonical_plan = orchestrator.executed_plan
                     prepared.canonical_key = build_cache_key(
                         "canonical",
                         prepared.canonical_plan,
-                        generation_identity=generation_identity(repository.get_provider_config()),
+                        generation_identity=cache_identity,
                     )
-            await asyncio.to_thread(
+            # Once the final transaction starts, let it settle before flushing
+            # its events or trying to terminate the turn on cancellation.
+            await run_db_worker(
                 _finalize_chat, prepared, request, response, started_at, diagnostics
             )
             logger.info(
@@ -536,6 +583,10 @@ async def chat(
             )
         return response
     except asyncio.CancelledError:
+        # A cancellation during finalization is delivered after the worker
+        # drains. The saved answer already has a terminal event in this case.
+        if prepared is not None and prepared.committed:
+            raise
 
         async def finish_cancelled() -> None:
             await _cancel_pending_turn(prepared, pending_handle, prepare_task, repository)
@@ -705,18 +756,24 @@ def _semantic_cached_answer(
     canonical_plan: Mapping[str, object],
     conn: sqlite3.Connection | None = None,
     diagnostics: DiagnosticsBuffer | DiagnosticsRepository | None = None,
+    *,
+    generation_id: str | None = None,
+    profile: DataProfile | None = None,
 ) -> ChatResponse | None:
     """Return a prior proven-identical answer, or None to keep the miss.
 
     Fully local: ranks completed turns by question text and reuses one only
     when its stored canonical intent exactly matches the current plan. Candidate
     rows carry no response envelopes; the full envelope is fetched lazily only
-    for the single proven-identical turn.
+    for the single proven-identical turn. That turn answered another question,
+    so only its data is reused, worded for the current plan.
     """
+    if generation_id is None:
+        generation_id = generation_identity(repository.get_provider_config(conn=conn))
     records = [
         row
         for row in repository.semantic_turns(active.id, conn=conn)
-        if trusted_snapshot_plan(row.get("canonical_plan_json"))
+        if trusted_snapshot_plan(row.get("canonical_plan_json"), generation_id=generation_id)
     ]
     if not records:
         return None
@@ -732,13 +789,21 @@ def _semantic_cached_answer(
     if not verdict.auto_servable or verdict.identical is None:
         return None
     identical_turn = repository.get_turn(verdict.identical.turn_id, conn=conn)
-    response_json = identical_turn.get("response_json") if identical_turn else None
-    if not isinstance(response_json, str) or not response_json:
+    if not identical_turn:
         return None
-    prior = ChatResponse.model_validate_json(response_json)
-    if not cacheable_envelope(response_json):
+    response_json = identical_turn.get("response_json")
+    raw_plan = identical_turn.get("canonical_plan_json")
+    if not isinstance(response_json, str) or not response_json or not isinstance(raw_plan, str):
         return None
-    prior.metadata.provenance = "semantic_cached"
+    try:
+        stored_plan = json.loads(raw_plan)
+    except ValueError:
+        return None
+    prior = reuse_for_plan(
+        response_json, stored_plan, canonical_plan, profile, provenance="semantic_cached"
+    )
+    if prior is None:
+        return None
     _record_semantic_event(diagnostics, verdict.considered, "identical")
     return prior
 

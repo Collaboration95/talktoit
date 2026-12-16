@@ -1,0 +1,880 @@
+/* Scoped layout and responsive container queries for RouteExplorer and RouteSections. */
+
+.route-explorer {
+  container: route-explorer / inline-size;
+  color-scheme: dark;
+}
+
+.route-explorer-controls {
+  container: route-controls / inline-size;
+}
+
+.route-explorer-mode-compact {
+  display: none;
+}
+
+/* Keep native range controls on the dark instrument surface with a rounded focus ring. */
+.route-explorer :is(.route-explorer-trace, .route-explorer-rotate) > input[type='range'] {
+  color-scheme: dark;
+  border-radius: clamp(8px, 0.5rem, 12px);
+}
+
+.route-explorer :is(.route-explorer-trace, .route-explorer-rotate) {
+  column-gap: 10px;
+}
+
+.route-explorer > .route-explorer-controls .route-explorer-sliders {
+  row-gap: 0.5rem;
+}
+
+.route-explorer .route-instrument-bar {
+  container: route-instrument / inline-size;
+}
+
+/* Keep the repeat hatch swatch and gap proportionate to its label across root font sizes. */
+.route-explorer .route-profile-repeat-key {
+  gap: max(6px, 0.45em);
+}
+
+.route-explorer .route-profile-repeat-key > span {
+  width: calc(1em + 1px);
+  height: calc(1em - 1px);
+}
+
+/* Keep Height ×N single-line and width-stable across 1x/Nx toggles even at 200% text. */
+.route-explorer .route-instrument-center > button {
+  min-height: clamp(36px, 1.375rem, 44px);
+  width: max(76px, 4.375rem);
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+
+.route-explorer .route-instrument-center > span {
+  max-width: none;
+  white-space: nowrap;
+}
+
+@media (min-width: 640px) {
+  .route-explorer .route-instrument-center > button {
+    width: max(90px, 5.625rem);
+  }
+}
+
+/* Restore the decorative height-scale arrows on phones when the instrument bar has room. */
+@container route-instrument (min-width: 17.5rem) {
+  .route-explorer .route-instrument-center > button {
+    width: max(90px, 5.625rem);
+  }
+
+  .route-explorer .route-instrument-center .route-height-icon {
+    display: block;
+  }
+}
+
+.route-explorer[data-expanded='true'] {
+  --re-divider: 1px solid rgb(30 41 59 / 0.8);
+  --re-header-fallback: calc(clamp(96px, 4.5rem, 144px) + env(safe-area-inset-top, 0px));
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(200px, 1fr) auto auto auto;
+  grid-template-areas: 'header' 'scene' 'readout' 'profile' 'controls';
+  height: 100vh;
+  height: 100dvh;
+  padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.route-explorer[data-expanded='true'] > * {
+  min-width: 0;
+}
+.route-explorer[data-expanded='true'] > .route-explorer-readout {
+  grid-area: readout;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.375rem;
+  padding-block: 0.375rem;
+}
+.route-explorer[data-expanded='true'] .route-explorer-readout-meta {
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+.route-explorer[data-expanded='true'] .route-explorer-readout-value {
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+}
+.route-explorer[data-expanded='true'] > .route-explorer-profile {
+  grid-area: profile;
+}
+.route-explorer[data-expanded='true'] > .route-explorer-controls {
+  grid-area: controls;
+}
+/* Leave room for the persistent sticky header when scrolling controls into view. */
+.route-explorer[data-expanded='true'] :is(button, input[type='range']) {
+  scroll-margin-block: calc(var(--re-header-h, var(--re-header-fallback)) + 8px) 1rem;
+}
+
+.route-explorer[data-expanded='true'] > .route-explorer-header {
+  grid-area: header;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background-color: rgb(2 6 23);
+  padding-top: calc(var(--re-pad-y, 0.5rem) + env(safe-area-inset-top, 0px));
+  padding-bottom: var(--re-pad-y, 0.5rem);
+}
+
+/* RouteScene renders the plot above an instrument bar that grows with text size. */
+.route-explorer[data-expanded='true'] > .route-explorer-scene {
+  grid-area: scene;
+  display: grid;
+  min-height: 0;
+}
+.route-explorer[data-expanded='true'] > .route-explorer-scene > div {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.route-explorer[data-expanded='true'] > .route-explorer-scene > div > div:first-child {
+  aspect-ratio: auto;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Compact vertical spacing for short viewports (<=599px tall) and compact screens (<768px wide, <=735px tall). */
+@media (max-height: 599px), (max-width: 767px) and (max-height: 735px) {
+  .route-explorer[data-expanded='true'] {
+    --re-pad-y: 0.375rem;
+    --re-gap-y: 0.25rem;
+    --re-slider-gap: 0.125rem;
+    --re-rotate-h: 2rem;
+  }
+  .route-explorer[data-expanded='true'] > .route-explorer-readout {
+    padding-inline: 0.5rem;
+    padding-block: 0.125rem;
+  }
+  .route-explorer[data-expanded='true'] .route-explorer-readout-meta {
+    font-size: 0.6875rem;
+    line-height: 0.875rem;
+  }
+  .route-explorer[data-expanded='true'] .route-explorer-readout-value {
+    font-size: 0.75rem;
+    line-height: 0.9375rem;
+  }
+  .route-explorer[data-expanded='true'] > .route-explorer-profile > div {
+    padding-block: var(--re-pad-y) var(--re-gap-y);
+  }
+  .route-explorer[data-expanded='true'] > .route-explorer-controls {
+    padding-block: var(--re-pad-y);
+  }
+  .route-explorer[data-expanded='true'] .route-explorer-sliders {
+    gap: var(--re-slider-gap);
+  }
+  .route-explorer[data-expanded='true'] .route-explorer-rotate {
+    height: var(--re-rotate-h);
+  }
+  .route-explorer[data-expanded='true'] .route-explorer-guidance {
+    margin-top: var(--re-gap-y);
+    font-size: 0.6875rem;
+    line-height: 1.2;
+  }
+}
+
+/* Side-by-side split for landscape phones/short screens (>=560px wide, <=599px tall)
+   and compact mid-widths (560-767px wide, <=735px tall). */
+@media (min-width: 560px) and (max-height: 599px),
+  (min-width: 560px) and (max-width: 767px) and (max-height: 735px) {
+  .route-explorer[data-expanded='true'] {
+    grid-template-columns: minmax(0, 1fr) clamp(var(--re-panel-min, 268px), 42%, 360px);
+    grid-template-rows: auto auto auto minmax(auto, 1fr);
+    grid-template-areas: 'header header' 'scene readout' 'scene profile' 'scene controls';
+  }
+  /* Fit long elapsed times beside distance and net elevation without moving the controls. */
+  .route-explorer[data-expanded='true'][data-timed='true'] {
+    --re-panel-min: 296px;
+  }
+  .route-explorer[data-expanded='true'] > .route-explorer-scene {
+    min-height: 200px;
+  }
+  /* Keep the map + HUD anchored beneath the sticky header while
+     the right controls column scrolls on zoomed landscape screens. */
+  @container route-explorer (width < 28rem) {
+    .route-explorer[data-expanded='true'] > .route-explorer-header {
+      flex-wrap: nowrap;
+      padding-top: calc(4px + env(safe-area-inset-top, 0px));
+      padding-bottom: 4px;
+    }
+    .route-explorer[data-expanded='true'] .route-explorer-legend {
+      min-width: 0;
+    }
+    .route-explorer[data-expanded='true'] > .route-explorer-scene {
+      --re-header-fallback: calc(clamp(56px, 3.5rem, 80px) + env(safe-area-inset-top, 0px));
+      --re-header-offset: var(--re-header-h, var(--re-header-fallback));
+      position: sticky;
+      top: var(--re-header-offset);
+      min-height: 0;
+      max-height: calc(100dvh - var(--re-header-offset) - env(safe-area-inset-bottom, 0px));
+    }
+    .route-explorer[data-expanded='true'] .route-instrument-bar {
+      padding-block: 5px;
+    }
+    .route-explorer[data-expanded='true'] :is(button, input[type='range']) {
+      --re-header-fallback: calc(clamp(56px, 3.5rem, 80px) + env(safe-area-inset-top, 0px));
+      scroll-margin-block: calc(var(--re-header-h, var(--re-header-fallback)) + 8px) 8px;
+    }
+  }
+  .route-explorer[data-expanded='true']
+    > :is(.route-explorer-readout, .route-explorer-profile, .route-explorer-controls) {
+    border-left: var(--re-divider);
+  }
+  .route-explorer[data-expanded='true'] > .route-explorer-readout {
+    border-top: 0;
+  }
+}
+
+/* Narrow split scenes at >=640px keep flex HUD spacing and a tighter Height button when zoomed. */
+@media (min-width: 640px) and (max-height: 599px),
+  (min-width: 640px) and (max-width: 767px) and (max-height: 735px) {
+  @container route-explorer (width < 28rem) {
+    .route-explorer[data-expanded='true'] .route-instrument-bar {
+      display: flex;
+    }
+    .route-explorer[data-expanded='true'] .route-instrument-center > button {
+      width: max(90px, 4.75rem);
+    }
+  }
+}
+
+/* Very short portrait (<=559px wide, <=614px tall) and short landscape (>=560px wide, <=410px tall):
+   keep timing note visible, visually hide secondary hints. */
+@media (max-width: 559px) and (max-height: 614px), (min-width: 560px) and (max-height: 410px) {
+  .route-explorer[data-expanded='true'][data-has-profile='true']
+    :is(.route-explorer-hint, .route-explorer-profile > div > p) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .route-explorer[data-expanded='true'][data-has-profile='true']
+    .route-profile[data-has-repeats='true'] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0;
+  }
+  .route-explorer[data-expanded='true'][data-has-profile='true']
+    .route-profile[data-has-repeats='true']
+    > .route-profile-header {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .route-explorer[data-expanded='true'][data-has-profile='true']
+    .route-profile[data-has-repeats='true']
+    .route-profile-summary {
+    display: none;
+  }
+  .route-explorer[data-expanded='true'][data-has-profile='true']
+    .route-profile[data-has-repeats='true']
+    > .route-profile-repeat-key {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+    margin-top: 0;
+    margin-bottom: 0.25rem;
+  }
+  .route-explorer[data-expanded='true'][data-has-profile='true']
+    .route-profile[data-has-repeats='true']
+    > .route-profile-plot {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+/* Keep both axes, rotation and the tour note visible below 360px in landscape. */
+@media (min-width: 560px) and (max-height: 359px) {
+  .route-explorer[data-expanded='true'] {
+    --re-pad-y: 0.125rem;
+    --re-gap-y: 0.125rem;
+    --re-slider-gap: 0;
+    --re-rotate-h: 1.75rem;
+    --re-panel-min: 268px;
+  }
+  .route-explorer[data-expanded='true'][data-timed='true'] {
+    --re-panel-min: 268px;
+  }
+  .route-explorer[data-expanded='true'] .route-explorer-readout-value {
+    font-size: 0.6875rem;
+  }
+  .route-explorer[data-expanded='true'] > .route-explorer-profile > div > div:first-child {
+    margin-bottom: 0;
+  }
+  .route-explorer[data-expanded='true'][data-timed='true'] > .route-explorer-profile > div {
+    padding-bottom: 0;
+  }
+  .route-explorer[data-expanded='true'][data-timed='true']
+    > .route-explorer-profile
+    > div
+    > div:first-child {
+    line-height: 1.15;
+  }
+  .route-explorer[data-expanded='true'][data-timed='true']
+    .route-profile[data-has-repeats='true']
+    > .route-profile-repeat-key {
+    margin-bottom: 0;
+    line-height: 1.15;
+  }
+  .route-explorer[data-expanded='true'] .route-explorer-measure-btn {
+    min-height: 2rem;
+    font-size: 0.6875rem;
+  }
+}
+
+/* When zoomed short screens already scroll, keep the repeat summary and readable labels. */
+@media (max-width: 559px) and (max-height: 614px) {
+  @container route-explorer (max-width: 18rem) {
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true'] {
+      display: flex;
+      column-gap: 0.5rem;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      > .route-profile-header {
+      column-gap: 8px;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      .route-profile-summary {
+      display: inline;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      > .route-profile-repeat-key {
+      margin-top: 0.125rem;
+      margin-bottom: 0;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      :is(.route-profile-header, .route-profile-repeat-key) {
+      font-size: clamp(11px, 0.5rem, 14px);
+      line-height: 1.25;
+    }
+  }
+}
+
+@media (min-width: 560px) and (max-height: 410px) {
+  @container route-explorer (width < 28rem) {
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true'] {
+      display: flex;
+      column-gap: 0.5rem;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      > .route-profile-header {
+      column-gap: 8px;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      .route-profile-summary {
+      display: inline;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      > .route-profile-repeat-key {
+      margin-top: 0.125rem;
+      margin-bottom: 0;
+    }
+    .route-explorer[data-expanded='true'][data-has-profile='true']
+      .route-profile[data-has-repeats='true']
+      :is(.route-profile-header, .route-profile-repeat-key) {
+      font-size: clamp(11px, 0.5rem, 14px);
+      line-height: 1.25;
+    }
+  }
+}
+
+/* Landscape tablets (>=768px wide, >=600px tall) and desktop deck (>=1024px wide, >=600px tall):
+   scene on top, profile left, readout + controls right. */
+@media (min-width: 768px) and (min-height: 600px) and (orientation: landscape),
+  (min-width: 1024px) and (min-height: 600px) {
+  .route-explorer[data-expanded='true'][data-has-profile='true'] {
+    grid-template-columns: minmax(0, 1fr) var(--re-deck-controls, clamp(300px, 26vw, 380px));
+    grid-template-rows: auto minmax(260px, 1fr) auto auto;
+    grid-template-areas: 'header header' 'scene scene' 'profile readout' 'profile controls';
+  }
+  .route-explorer[data-expanded='true'] > .route-explorer-profile {
+    display: grid;
+  }
+  .route-explorer[data-expanded='true'][data-has-profile='true']
+    > :is(.route-explorer-readout, .route-explorer-controls) {
+    border-left: var(--re-divider);
+  }
+}
+
+@media (min-width: 1024px) and (min-height: 600px) {
+  .route-explorer[data-expanded='true'][data-has-profile='true'] {
+    --re-deck-controls: clamp(340px, 26vw, 380px);
+  }
+}
+
+/* Split inline sliders into two columns only when the controls container has room. */
+@media (min-width: 768px) {
+  @container route-controls (min-width: 36rem) {
+    .route-explorer:not([data-expanded='true']) .route-explorer-sliders {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1.25rem;
+    }
+  }
+}
+
+/* Keep inline phone controls at 44px targets and let the inline part badge scale and wrap. */
+@media (max-width: 639.98px) {
+  .route-explorer:not([data-expanded='true']) .route-explorer-part-badge {
+    display: inline-block;
+    flex-shrink: 1;
+    max-width: 100%;
+    padding: clamp(2px, 0.125rem, 4px) clamp(6px, 0.375rem, 8px);
+    font-size: 0.6875rem;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  .route-explorer:not([data-expanded='true']) .route-explorer-mode-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .route-explorer:not([data-expanded='true']) .route-instrument-center > button {
+    min-height: 44px;
+  }
+
+  .route-explorer:not([data-expanded='true']) .route-tour-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .route-explorer:not([data-expanded='true'])
+    > .route-explorer-controls
+    :is(.route-explorer-trace, .route-explorer-rotate) {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .route-explorer:not([data-expanded='true'])
+    :is(.route-explorer-trace, .route-explorer-rotate)
+    > input[type='range'] {
+    height: clamp(44px, 1.75rem, 56px);
+  }
+}
+
+/* Stack slider tracks onto full-width rows when controls width is tight relative to text size. */
+@container route-controls (max-width: 14rem) {
+  .route-explorer > .route-explorer-controls .route-explorer-sliders {
+    gap: 0.5rem;
+  }
+
+  .route-explorer > .route-explorer-controls :is(.route-explorer-trace, .route-explorer-rotate) {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: 0.25rem;
+  }
+
+  .route-explorer .route-explorer-rotate {
+    justify-content: space-between;
+  }
+
+  .route-explorer .route-explorer-rotate > span {
+    width: auto;
+  }
+
+  .route-explorer :is(.route-explorer-trace, .route-explorer-rotate) > input[type='range'] {
+    order: 1;
+    flex: 1 0 100%;
+    width: 100%;
+    height: clamp(44px, 1.75rem, 56px);
+  }
+}
+
+/* Keep stacked sliders at a 44px target with focus-ring clearance on short landscape screens. */
+@media (min-width: 560px) and (max-height: 410px) {
+  @container route-controls (max-width: 14rem) {
+    .route-explorer[data-expanded='true'] > .route-explorer-controls .route-explorer-sliders {
+      gap: 8px;
+    }
+
+    .route-explorer[data-expanded='true']
+      > .route-explorer-controls
+      :is(.route-explorer-trace, .route-explorer-rotate) {
+      row-gap: 8px;
+    }
+
+    .route-explorer[data-expanded='true']
+      :is(.route-explorer-trace, .route-explorer-rotate)
+      > input[type='range'] {
+      height: 44px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-guidance {
+      margin-top: 8px;
+    }
+  }
+}
+
+/* Compact 2D / 3D visible labels (keeping full aria-label names) and tight header chrome
+   when width is constrained relative to text size: zoomed inline cards (<=16rem) and
+   zoomed expanded views (<=18rem portrait or <28rem at >=560px viewports). */
+@container route-explorer (max-width: 16rem) {
+  .route-explorer .route-explorer-mode-full {
+    display: none;
+  }
+
+  .route-explorer .route-explorer-mode-compact {
+    display: inline;
+  }
+
+  .route-explorer .route-explorer-mode-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 10px;
+    line-height: 1;
+  }
+
+  .route-explorer > .route-explorer-header {
+    padding-inline: 10px;
+    gap: 4px 8px;
+  }
+
+  .route-explorer .route-explorer-legend {
+    min-width: 96px;
+    gap: 2px 8px;
+  }
+
+  .route-explorer .route-explorer-header-actions {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .route-explorer .route-explorer-mode-group {
+    flex-wrap: nowrap;
+    padding: 2px;
+  }
+
+  .route-explorer .route-explorer-toggle-btn {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .route-explorer .route-instrument-bar {
+    padding-inline: 8px;
+    gap: 6px;
+  }
+}
+
+@container route-explorer (max-width: 18rem) {
+  .route-explorer[data-expanded='true'] .route-explorer-mode-full {
+    display: none;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-mode-compact {
+    display: inline;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-mode-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 10px;
+    line-height: 1;
+  }
+
+  .route-explorer[data-expanded='true'] > .route-explorer-header {
+    padding-inline: 10px;
+    gap: 4px 8px;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-legend {
+    gap: 2px 8px;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-header-actions {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-mode-group {
+    flex-wrap: nowrap;
+    padding: 2px;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-toggle-btn {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .route-explorer[data-expanded='true'] .route-instrument-bar {
+    padding-inline: 8px;
+    gap: 6px;
+  }
+
+  /* Give enlarged-text segment readouts full width before wrapping and keep Clear/Measure at 44px. */
+  .route-explorer[data-expanded='true'] > .route-explorer-readout {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+    padding-inline: 10px;
+    padding-block: 6px;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-readout-meta {
+    gap: 6px;
+  }
+
+  .route-explorer[data-expanded='true'] .route-explorer-measure-btn {
+    justify-self: start;
+    min-height: 44px;
+    padding: 6px 14px;
+    line-height: 1.1;
+  }
+}
+
+@media (min-width: 560px) {
+  @container route-explorer (width < 28rem) {
+    .route-explorer[data-expanded='true'] .route-explorer-mode-full {
+      display: none;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-mode-compact {
+      display: inline;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-mode-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding-inline: 10px;
+      line-height: 1;
+    }
+
+    .route-explorer[data-expanded='true'] > .route-explorer-header {
+      padding-inline: 10px;
+      gap: 4px 8px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-legend {
+      gap: 2px 8px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-header-actions {
+      flex-wrap: nowrap;
+      gap: 6px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-mode-group {
+      flex-wrap: nowrap;
+      padding: 2px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-toggle-btn {
+      gap: 6px;
+      padding-inline: 8px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-instrument-bar {
+      padding-inline: 8px;
+      gap: 6px;
+    }
+
+    .route-explorer[data-expanded='true'] > .route-explorer-readout {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 6px;
+      padding-inline: 10px;
+      padding-block: 6px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-readout-meta {
+      gap: 6px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-measure-btn {
+      justify-self: start;
+      min-height: 44px;
+      padding: 6px 14px;
+      line-height: 1.1;
+    }
+  }
+}
+
+@media (max-width: 559px) {
+  @container route-explorer (max-width: 18rem) {
+    .route-explorer[data-expanded='true'] > .route-explorer-header {
+      padding-top: calc(6px + env(safe-area-inset-top, 0px));
+      padding-bottom: 6px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-explorer-legend {
+      min-width: 96px;
+    }
+
+    .route-explorer[data-expanded='true'] .route-instrument-bar {
+      padding-block: 5px;
+    }
+  }
+}
+
+/* Place wrapped values beside Clear/Measure beneath full-width metadata when room allows,
+   keeping the single-column stack above as fallback on ultra-narrow widths or without subgrid. */
+@supports (grid-template-columns: subgrid) and (grid-template-rows: subgrid) {
+  @media (max-width: 559px) {
+    @container route-explorer (min-width: 8.5rem) and (max-width: 18rem) {
+      .route-explorer[data-expanded='true'] > .route-explorer-readout {
+        grid-template-columns: minmax(0, 1fr) fit-content(44%);
+        grid-template-rows: auto auto;
+        align-items: stretch;
+        column-gap: 8px;
+        row-gap: 4px;
+      }
+
+      .route-explorer[data-expanded='true'] > .route-explorer-readout > div {
+        grid-column: 1 / -1;
+        grid-row: 1 / 3;
+        display: grid;
+        grid-template-columns: subgrid;
+        grid-template-rows: subgrid;
+        align-self: stretch;
+      }
+
+      .route-explorer[data-expanded='true'] .route-explorer-readout-meta {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        align-self: start;
+      }
+
+      .route-explorer[data-expanded='true'] .route-explorer-readout-value {
+        grid-column: 1;
+        grid-row: 2;
+        align-self: center;
+      }
+
+      .route-explorer[data-expanded='true'] .route-explorer-measure-btn {
+        grid-column: 2;
+        grid-row: 2;
+        justify-self: end;
+        align-self: center;
+        max-width: 100%;
+        overflow-wrap: break-word;
+      }
+    }
+  }
+
+  @media (min-width: 560px) {
+    @container route-explorer (width >= 17rem) and (width < 28rem) {
+      .route-explorer[data-expanded='true'] > .route-explorer-readout {
+        grid-template-columns: minmax(0, 1fr) fit-content(44%);
+        grid-template-rows: auto auto;
+        align-items: stretch;
+        column-gap: 8px;
+        row-gap: 4px;
+      }
+
+      .route-explorer[data-expanded='true'] > .route-explorer-readout > div {
+        grid-column: 1 / -1;
+        grid-row: 1 / 3;
+        display: grid;
+        grid-template-columns: subgrid;
+        grid-template-rows: subgrid;
+        align-self: stretch;
+      }
+
+      .route-explorer[data-expanded='true'] .route-explorer-readout-meta {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        align-self: start;
+      }
+
+      .route-explorer[data-expanded='true'] .route-explorer-readout-value {
+        grid-column: 1;
+        grid-row: 2;
+        align-self: center;
+      }
+
+      .route-explorer[data-expanded='true'] .route-explorer-measure-btn {
+        grid-column: 2;
+        grid-row: 2;
+        justify-self: end;
+        align-self: center;
+        max-width: 100%;
+        overflow-wrap: break-word;
+      }
+    }
+  }
+}
+
+/* Scoped Route sections disclosure below the inline explorer on the white detail surface. */
+.route-sections {
+  container: route-sections / inline-size;
+}
+
+.route-sections-list {
+  /* Fits all nine demo sections without inner scroll on roomy screens, bounds long rides. */
+  max-height: min(26rem, 64dvh);
+}
+
+.route-sections-grid {
+  display: grid;
+  align-items: center;
+  column-gap: 0.5rem;
+  padding-inline: 0.25rem;
+  grid-template-columns: 1.5rem repeat(var(--rs-cols, 2), minmax(0, 1fr)) 1rem;
+}
+
+.route-sections [data-has-elevation='true'] {
+  --rs-cols: 3;
+}
+
+.route-sections-inline-label {
+  display: none;
+}
+
+@container route-sections (min-width: 28rem) {
+  .route-sections-grid {
+    column-gap: 1rem;
+    padding-inline: 0.5rem;
+    grid-template-columns: 2rem repeat(var(--rs-cols, 2), minmax(0, 1fr)) 1.5rem;
+  }
+}
+
+/* Reflow cleanly at extreme narrow widths or 200% text scaling without clipping or overlap. */
+@container route-sections (max-width: 15.5rem) {
+  .route-sections-head {
+    display: none;
+  }
+  .route-sections-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
+    padding-inline: 0.25rem;
+  }
+  .route-sections-metric {
+    text-align: left;
+  }
+  .route-sections-inline-label {
+    display: inline;
+    font-size: 0.75rem;
+    font-weight: 400;
+    color: rgb(100 116 139);
+  }
+  .route-sections-arrow {
+    margin-left: auto;
+    align-self: center;
+  }
+}

@@ -7,21 +7,49 @@ Only screenshots and the sanitized receipt survive the TemporaryDirectory.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import platform
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
+from typing import NamedTuple, NotRequired, TypedDict, cast
+from urllib.parse import urlsplit
+from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+DEFAULT_BROWSER = "chromium"
+SUPPORTED_BROWSERS = ("chromium", "webkit")
+
+
+class RunArgs(NamedTuple):
+    """Validated CLI arguments for browser acceptance."""
+
+    artifacts: Path
+    browser: str
+
+
+class Receipt(TypedDict):
+    """Sanitized acceptance output, including a failure before both phases run."""
+
+    head: str
+    platform: str
+    python: str
+    node: str
+    criteria: dict[str, bool]
+    exits: dict[str, int | None]
+    browser: NotRequired[dict[str, str]]
+    failure: NotRequired[str]
+    error_type: NotRequired[str]
+    failure_criterion: NotRequired[str]
+    exit: NotRequired[int]
 
 
 def check(value: object, criterion: str) -> None:
@@ -30,10 +58,21 @@ def check(value: object, criterion: str) -> None:
         raise RuntimeError(criterion)
 
 
+def _process_rows(columns: str) -> list[str]:
+    """Use the system process table, even when PATH contains project tools."""
+    ps = shutil.which("ps", path=os.defpath)
+    if not ps:
+        raise RuntimeError("ps-required")
+    return subprocess.check_output(  # noqa: S603 - system ps and fixed column lists
+        [ps, "-axo", columns], text=True
+    ).splitlines()
+
+
 def descendants(root: int) -> set[int]:
     """Observe only PID relationships; never read another process environment."""
-    rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid="], text=True)
-    relationships = [tuple(map(int, row.split())) for row in rows.splitlines()]
+    relationships = [
+        tuple(map(int, row.split())) for row in _process_rows("pid=,ppid=,pgid=")
+    ]
     owned = {root}
     while True:
         expanded = owned | {pid for pid, parent, _ in relationships if parent in owned}
@@ -43,13 +82,41 @@ def descendants(root: int) -> set[int]:
     return {group for pid, _, group in relationships if pid in owned}
 
 
-def stop(process: subprocess.Popen, private: Path, *, hard: bool = False) -> None:
+def _live_groups() -> set[int]:
+    """Return groups with a live member, excluding exited processes awaiting reaping."""
+    return {
+        int(group)
+        for group, status in (line.split() for line in _process_rows("pgid=,stat="))
+        if not status.startswith("Z")
+    }
+
+
+def _signal_group(group: int, sig: signal.Signals) -> None:
+    try:
+        os.killpg(group, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS can report EPERM if the last process exited before killpg
+        # but hasn't been reaped. Never suppress a denial for a live member.
+        if group in _live_groups():
+            raise
+
+
+def stop(
+    process: subprocess.Popen[bytes] | subprocess.Popen[str],
+    private: Path,
+    *,
+    hard: bool = False,
+) -> None:
     """Stop owned sessions, including importer sessions detached by the real API."""
     groups = {process.pid} | descendants(process.pid)
-    if process.args[-1] == str(HERE / "service.py"):
+    if isinstance(process.args, list) and process.args[-1:] == [
+        str(HERE / "service.py")
+    ]:
         ledger = private / "process-groups"
         if ledger.exists():
-            active = set()
+            active: set[int] = set()
             for line in ledger.read_text().splitlines():
                 pid = int(line)
                 if pid > 0:
@@ -57,57 +124,194 @@ def stop(process: subprocess.Popen, private: Path, *, hard: bool = False) -> Non
                 else:
                     active.discard(-pid)
             groups |= active
-    check(os.getpgrp() not in groups, "process-ownership")
+    check(os.getpgrp() not in groups and min(groups) > 1, "process-ownership")
     for group in groups:
-        try:
-            os.killpg(group, signal.SIGKILL if hard else signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        _signal_group(group, signal.SIGKILL if hard else signal.SIGTERM)
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
     # Always reap remaining descendants before deleting their temporary files.
     for group in groups:
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _signal_group(group, signal.SIGKILL)
     process.wait(timeout=5)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        rows = subprocess.check_output(["ps", "-axo", "pgid=,stat="], text=True)
-        live = {
-            int(row.split()[0])
-            for row in rows.splitlines()
-            if not row.split()[1].startswith("Z")
-        }
-        if not groups & live:
+        if not groups & _live_groups():
             return
         time.sleep(0.05)
     raise RuntimeError("owned-processes-remain")
 
 
-def ready(process: subprocess.Popen, base: str) -> None:
-    """Wait for actual loopback HTTP readiness, with a bounded deadline."""
+def ready(process: subprocess.Popen[bytes], base: str) -> None:
+    """Probe only the loopback listener, without using proxies or following redirects."""
+    address = urlsplit(base)
+    if (
+        address.scheme != "http"
+        or address.hostname != "127.0.0.1"
+        or address.port is None
+    ):
+        raise ValueError("loopback-listener-required")
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         check(process.poll() is None, "backend-start-exit")
+        connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=1)
         try:
-            with urllib.request.urlopen(base + "/health", timeout=1) as response:
+            connection.request("GET", "/health")
+            with connection.getresponse() as response:
                 if response.status == 200:
                     return
-        except (urllib.error.URLError, TimeoutError):
+        except (http.client.HTTPException, OSError):
             pass
+        finally:
+            connection.close()
         time.sleep(0.1)
     raise RuntimeError("backend-readiness-timeout")
 
 
+def route_parts_gpx() -> str:
+    """Return a synthetic ride track with two recorded parts, over open ocean.
+
+    Each part has 401 points 3 s apart: 550 m one way, a right-angle bend, then
+    550 m the other way while rising 10 m. Part 2 starts 25 min later, 2 km east
+    of where part 1 ends and 50 m higher. The 802 points exceed the 500-point
+    route limit, so import samples each part. browser.mjs checks these figures.
+    """
+    degree = 1 / 111_195.08  # one metre of great-circle arc, in degrees
+    parts: list[str] = []
+    for east, north, east_first, height, offset in (
+        (0, 0, True, 10, 0),
+        (2550, 550, False, 60, 2700),
+    ):
+        points: list[str] = []
+        for index in range(401):
+            ahead, turned = min(index, 200) * 2.75, max(index - 200, 0) * 2.75
+            x, y = (ahead, turned) if east_first else (turned, ahead)
+            second = offset + 3 * index
+            points.append(
+                f'<trkpt lat="{0.01 + (north + y) * degree:.7f}" '
+                f'lon="{0.01 + (east + x) * degree:.7f}">'
+                f"<ele>{height + index / 40:.3f}</ele><time>2026-06-08T"
+                f"{10 + second // 3600:02d}:{second // 60 % 60:02d}:{second % 60:02d}Z"
+                "</time></trkpt>"
+            )
+        parts.append(f"<trkseg>{''.join(points)}</trkseg>")
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" '
+        'creator="tti-acceptance" xmlns="http://www.topografix.com/GPX/1/1">'
+        f"<trk>{''.join(parts)}</trk></gpx>"
+    )
+
+
+def validate_browser(value: str) -> str:
+    """Return a supported Playwright engine name or fail closed."""
+    if value not in SUPPORTED_BROWSERS:
+        raise ValueError("unsupported-browser-engine")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> RunArgs:
+    """Parse and validate CLI arguments before starting any work."""
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    parser.add_argument(
+        "--browser",
+        action="append",
+        choices=SUPPORTED_BROWSERS,
+    )
+    raw = parser.parse_args(argv)
+    artifacts = Path(raw.artifacts)
+    browsers: list[str] | None = raw.browser
+    if not browsers:
+        browser = DEFAULT_BROWSER
+    elif len(browsers) > 1:
+        parser.error("argument --browser: may only be specified once")
+    else:
+        browser = validate_browser(browsers[0])
+    return RunArgs(artifacts=artifacts, browser=browser)
+
+
+def browser_command(
+    node_path: str,
+    phase: str,
+    base: str,
+    private: Path,
+    artifacts: Path,
+    python_path: str,
+    browser_engine: str = DEFAULT_BROWSER,
+) -> list[str]:
+    """Build the Node browser-phase argv with a single validated engine."""
+    engine = validate_browser(browser_engine)
+    return [
+        node_path,
+        str(HERE / "browser.mjs"),
+        phase,
+        base,
+        str(private),
+        str(artifacts),
+        python_path,
+        "--browser",
+        engine,
+    ]
+
+
+def validate_browser_runtime(
+    runtime: object,
+    browser_engine: str,
+    expected: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Verify the launched Playwright engine receipt matches the selected engine."""
+    engine = validate_browser(browser_engine)
+    if not isinstance(runtime, dict):
+        raise RuntimeError("browser-engine-mismatch")
+    runtime_dict = cast(dict[object, object], runtime)
+    if set(runtime_dict) != {"playwright", engine}:
+        raise RuntimeError("browser-engine-mismatch")
+    playwright_version = runtime_dict.get("playwright")
+    engine_version = runtime_dict.get(engine)
+    if (
+        not isinstance(playwright_version, str)
+        or not playwright_version
+        or not isinstance(engine_version, str)
+        or not engine_version
+    ):
+        raise RuntimeError("browser-engine-mismatch")
+    validated = {"playwright": playwright_version, engine: engine_version}
+    if expected is not None and validated != expected:
+        raise RuntimeError("browser-engine-mismatch")
+    return validated
+
+
+def clear_browser_runtime(private: Path) -> Path:
+    """Remove any prior phase runtime file before starting a browser phase."""
+    runtime = private / "browser-runtime.json"
+    runtime.unlink(missing_ok=True)
+    return runtime
+
+
+def verify_phase_browser_runtime(
+    runtime: Path,
+    browser_engine: str,
+    *,
+    exit_code: int | None,
+    expected: dict[str, str] | None = None,
+) -> dict[str, str] | None:
+    """Verify the runtime file produced by a completed browser phase."""
+    if runtime.exists():
+        raw_runtime: object = json.loads(runtime.read_text())
+        return validate_browser_runtime(
+            raw_runtime,
+            browser_engine,
+            expected=expected,
+        )
+    if exit_code == 0:
+        raise RuntimeError("browser-runtime-missing")
+    return None
+
+
 def main() -> int:
     """Generate synthetic inputs, run browser phases, hard-restart, and clean up."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--artifacts", type=Path, required=True)
-    args = parser.parse_args()
+    args = parse_args()
 
     def interrupted(_signal: int, _frame: object) -> None:
         raise KeyboardInterrupt
@@ -116,13 +320,17 @@ def main() -> int:
     artifacts = args.artifacts.resolve()
     artifacts.mkdir(parents=True, exist_ok=True)
     check(not any(artifacts.iterdir()), "artifacts-must-be-empty")
-    receipt = {
-        "head": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    git = shutil.which("git")
+    node_path = shutil.which("node")
+    if not git or not node_path:
+        raise RuntimeError("git-and-node-required")
+    receipt: Receipt = {
+        "head": subprocess.check_output(  # noqa: S603 - resolved git with fixed argv
+            [git, "rev-parse", "HEAD"], cwd=ROOT, text=True
         ).strip(),
         "platform": platform.system(),
         "python": platform.python_version(),
-        "node": subprocess.check_output(["node", "--version"], text=True).strip(),
+        "node": subprocess.check_output([node_path, "--version"], text=True).strip(),  # noqa: S603 - resolved Node with fixed argv
         "criteria": {},
         "exits": {},
     }
@@ -140,9 +348,9 @@ def main() -> int:
                 "production-build-required",
             )
             check(
-                subprocess.run(
+                subprocess.run(  # noqa: S603 - resolved git with fixed argv
                     [
-                        "git",
+                        git,
                         "diff",
                         "--quiet",
                         "HEAD",
@@ -169,6 +377,7 @@ def main() -> int:
             env.update(
                 {
                     "PYTHONPATH": os.pathsep.join([str(HERE), str(ROOT / "backend")]),
+                    "HOME": str(private),
                     "TTI_ACCEPTANCE_PRIVATE": str(private),
                     "TTI_ACCEPTANCE_PORT": str(port),
                     "TTI_DB_PATH": str(private / "health.duckdb"),
@@ -196,10 +405,25 @@ def main() -> int:
             (private / "sample.xml").write_bytes(
                 (ROOT / "backend/tests/fixtures/sample.xml").read_bytes()
             )
+            # A separate upload covers the same run with a measured synthetic track.
+            with ZipFile(
+                private / "private-name.zip", "w", compression=ZIP_DEFLATED
+            ) as archive:
+                archive.write(private / "sample.xml", "apple_health_export/export.xml")
+                archive.write(
+                    ROOT / "backend/tests/fixtures/route.gpx",
+                    "apple_health_export/workout-routes/route_2026-06-05_7.00am.gpx",
+                )
+                # The XML's ride references this member. It is generated in memory,
+                # so no companion file sits beside the copied XML.
+                archive.writestr(
+                    "apple_health_export/workout-routes/route_2026-06-08_6.00pm.gpx",
+                    route_parts_gpx(),
+                )
 
-            def start() -> subprocess.Popen:
+            def start() -> subprocess.Popen[bytes]:
                 nonlocal server
-                server = subprocess.Popen(
+                server = subprocess.Popen(  # noqa: S603 - own interpreter and service script
                     [sys.executable, str(HERE / "service.py")],
                     cwd=private,
                     env=env,
@@ -213,18 +437,20 @@ def main() -> int:
             with (private / "server.log").open("w") as server_log:
                 stage = "start-backend"
                 server = start()
+                verified_browser_phases: set[str] = set()
                 for phase in ("journey", "recovery"):
                     stage = phase
-                    node = subprocess.Popen(
-                        [
-                            "node",
-                            str(HERE / "browser.mjs"),
+                    runtime = clear_browser_runtime(private)
+                    node = subprocess.Popen(  # noqa: S603 - resolved Node with own script and no shell
+                        browser_command(
+                            node_path,
                             phase,
                             base,
-                            str(private),
-                            str(artifacts),
+                            private,
+                            artifacts,
                             sys.executable,
-                        ],
+                            args.browser,
+                        ),
                         cwd=ROOT,
                         env={
                             **env,
@@ -248,10 +474,17 @@ def main() -> int:
                         receipt["criteria"].update(
                             json.loads(phase_receipt.read_text())
                         )
-                    runtime = private / "browser-runtime.json"
-                    if runtime.exists():
-                        receipt["browser"] = json.loads(runtime.read_text())
                     stop(node, private)
+                    node = None
+                    verified_runtime = verify_phase_browser_runtime(
+                        runtime,
+                        args.browser,
+                        exit_code=receipt["exits"][phase],
+                        expected=receipt.get("browser"),
+                    )
+                    if verified_runtime is not None:
+                        receipt["browser"] = verified_runtime
+                        verified_browser_phases.add(phase)
                     # Accumulated layout failures must not prevent the crash /
                     # durable recovery evidence. Missing handoff means a fatal
                     # prerequisite failed and dependent recovery cannot proceed.
@@ -260,7 +493,6 @@ def main() -> int:
                             (private / "handoff.json").exists(),
                             "journey-prerequisite-failed",
                         )
-                    node = None
                     if phase == "journey":
                         stage = "hard-stop"
                         # Kill the actual backend and detached official importer, as
@@ -287,6 +519,7 @@ def main() -> int:
                 exit_code = (
                     0
                     if all(receipt["criteria"].values())
+                    and verified_browser_phases == {"journey", "recovery"}
                     and all(
                         receipt["exits"][phase] == 0
                         for phase in ("journey", "recovery")

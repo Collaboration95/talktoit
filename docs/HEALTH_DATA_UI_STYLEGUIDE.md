@@ -25,7 +25,11 @@ payloads are prepared for the narrator LLM.
 ## Metric Formatting
 
 - `Duration`: round to the nearest minute.
-- `Distance`: show kilometers with one decimal place when needed.
+- `Distance`: show kilometers with one decimal place when needed. When a question
+  asks for miles, the answer sentence leads with miles at the same precision and
+  keeps kilometers beside them, for example `77.4 mi (124.5 km)`. In a workout
+  card or period summary, a recorded distance above zero that would round to 0
+  reads `<0.1 km` or `<0.1 mi`, so it is never shown as a recorded zero.
 - `Heart rate`: show whole bpm values.
 - `Energy`: show whole kJ values.
 - `Comparison deltas`: show signed rounded values, for example `+2 sessions`.

@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import {
+  emptyNumeric,
   RequestLedger,
   panelExpectations,
+  restoreChecks,
+  restoreExpectations,
   validateNumeric,
 } from "./performance-phase.mjs";
+import { chatRestoreNow, waitForRestoredChat } from "./performance-render.mjs";
 
 const tick = () => new Promise(setImmediate);
 function fixture() {
@@ -288,4 +293,483 @@ test("invalid JSON is a retained parse failure, not a delivered successful phase
   await assert.rejects(() => phase.bodies(), /synthetic invalid JSON/);
   assert.throws(() => ledger.assertNormal(), /normal/);
   ledger.close();
+});
+
+function deliver(page, req, body, status = 200) {
+  page.emit("response", {
+    request: () => req,
+    status: () => status,
+    finished: async () => null,
+    json: async () => body,
+  });
+  page.emit("requestfinished", req);
+}
+const saved = {
+  conversationId: "cv_1",
+  turnId: "tr_1",
+  question: "Q",
+  generation: "g1",
+  data: { points: [1, 2] },
+};
+const paths = {
+  list: "/api/conversations",
+  status: "/api/status",
+  turns: "/api/conversations/cv_1/turns",
+};
+const restoring = (ledger) =>
+  ledger.begin("cached_chat", restoreExpectations(1, saved), {
+    restore: true,
+  });
+
+test("cached_chat restore reads need the declared build and identity", () => {
+  const { ledger } = fixture();
+  assert.deepEqual(
+    restoring(ledger).expected,
+    Object.values(paths).map((path) => `${path}?`),
+  );
+  assert.deepEqual(restoreExpectations(0), []);
+  for (const [resume, ids] of [
+    [2, {}],
+    ["1", {}],
+    [1, { conversationId: "" }],
+    [1, { turnId: undefined }],
+  ])
+    assert.throws(
+      () => restoreExpectations(resume, { ...saved, ...ids }),
+      /phase-chat-/,
+    );
+  for (const [expected, options] of [
+    [restoreExpectations(1, saved), {}],
+    [[{ path: "/api/settings" }], { restore: true }],
+  ])
+    assert.throws(
+      () => ledger.begin("cached_chat", expected, options),
+      /phase-endpoint/,
+    );
+  assert.equal(validateNumeric(emptyNumeric()).requests, 0);
+  ledger.close();
+});
+
+test("a delayed serial restore settles each read in order, not at drain", async () => {
+  const { page, ledger, request } = fixture();
+  const chat = restoring(ledger);
+  const bodies = [[{ id: "cv_1" }], { readiness: "ready" }, []];
+  for (const [index, path] of Object.values(paths).entries()) {
+    const req = request(path);
+    page.emit("request", req);
+    let settled = false;
+    const read = chat.read(index + 1).then((body) => {
+      settled = true;
+      return body;
+    });
+    await tick();
+    assert.equal(settled, false, "an undelivered read cannot settle");
+    deliver(page, req, bodies[index]);
+    assert.deepEqual(await read, bodies[index]);
+    await ledger.drain();
+    if (index < 2) assert.throws(() => chat.assertComplete(), /phase/);
+  }
+  chat.assertComplete();
+  ledger.assertNormal();
+  assert.equal(ledger.phaseRows(chat).filter((row) => row.panel).length, 1);
+  page.emit("request", request(paths.list));
+  assert.throws(() => chat.assertComplete(), /phase/, "a later list read");
+  ledger.close();
+});
+
+test("late, repeated, queried, non-GET, foreign, failed or extra reads fail at once", async () => {
+  const { list, status, turns } = paths;
+  for (const reads of [
+    [[status]],
+    [[list], [status], [list]],
+    [[list], [status], [status]],
+    [[`${list}?archived=true`]],
+    [[list, "POST"]],
+    [[list], [status], ["/api/conversations/cv_2/turns"]],
+    [[list, "GET", 500]],
+    [[list], [status], [turns], [turns]],
+  ]) {
+    const { page, ledger, request } = fixture();
+    const waiting = restoring(ledger).waitForBodies();
+    for (const [path, method = "GET", code = 200] of reads) {
+      const req = { ...request(path), method: () => method };
+      page.emit("request", req);
+      deliver(page, req, [], code);
+    }
+    await assert.rejects(
+      waiting,
+      /phase-request-failed-or-unexpected/,
+      JSON.stringify(reads),
+    );
+    ledger.close();
+  }
+});
+
+test("close rejects a pending read and drain at once", async () => {
+  const { page, ledger, request } = fixture();
+  const chat = restoring(ledger);
+  page.emit("request", request(paths.list));
+  const closed = Promise.all(
+    [chat.read(1), ledger.drain()].map((wait) =>
+      assert.rejects(wait, /ledger-closed/),
+    ),
+  );
+  ledger.close();
+  await closed;
+  assert.deepEqual([ledger.waiters.size, ledger.listeners.size], [0, 0]);
+});
+
+test("each restore body must match this chat, its import and its first answer", () => {
+  const answer = (fields = {}, metadata = {}) =>
+    JSON.stringify({
+      template_id: "trend_chart",
+      data: saved.data,
+      narrative: "N",
+      ...fields,
+      metadata: {
+        api_version: "v1",
+        provenance: "deterministic_local",
+        turn_id: "tr_1",
+        dataset_version_id: "g1",
+        ...metadata,
+      },
+    });
+  const turn = (fields = {}) => [
+    {
+      id: "tr_1",
+      conversation_id: "cv_1",
+      question: "Q",
+      state: "completed",
+      response_json: answer(),
+      ...fields,
+    },
+  ];
+  const stored = (fields, metadata) =>
+    turn({ response_json: answer(fields, metadata) });
+  const listed = (fields = {}) => [
+    { id: "cv_1", archived: 0, dataset_version_id: "g1", ...fields },
+  ];
+  const ready = (id = "g1", readiness = "ready") => ({
+    readiness,
+    dataset: { id },
+  });
+  const cases = [
+    [
+      [listed(), listed({ archived: false })],
+      [
+        [],
+        { items: listed() },
+        listed({ id: "cv_2" }),
+        listed({ archived: 1 }),
+        listed({ archived: undefined }),
+        listed({ dataset_version_id: "g0" }),
+        [...listed(), ...listed()],
+      ],
+    ],
+    [[ready()], [null, ready("g1", "importing"), ready("g0")]],
+    [
+      [turn()],
+      [
+        [],
+        [...turn(), ...turn({ id: "tr_2" })],
+        turn({ id: "tr_2" }),
+        turn({ conversation_id: "cv_2" }),
+        turn({ question: "Other" }),
+        turn({ state: "pending" }),
+        turn({ response_json: JSON.parse(answer()) }),
+        turn({ response_json: "{" }),
+        stored({ template_id: "fallback" }),
+        stored({ narrative: null }),
+        stored({ data: { points: [1] } }),
+        stored({ data: { points: [1, 3] } }),
+        stored({}, { api_version: "v2" }),
+        stored({}, { provenance: "fallback" }),
+        stored({}, { turn_id: "tr_2" }),
+        stored({}, { dataset_version_id: "g0" }),
+      ],
+    ],
+  ];
+  for (const [index, [criterion, holds]] of restoreChecks.entries()) {
+    const [good, bad] = cases[index];
+    for (const body of good) assert.equal(holds(body, saved), true, criterion);
+    for (const body of bad) assert.equal(holds(body, saved), false, criterion);
+  }
+  const [[, listCheck], [, genCheck], [, turns]] = restoreChecks;
+  const blank = turn({ id: "", response_json: answer({}, { turn_id: "" }) });
+  assert.equal(turns(blank, { ...saved, turnId: "" }), false, "empty turn ID");
+  assert.equal(
+    listCheck(listed({ dataset_version_id: "" }), { ...saved, generation: "" }),
+    false,
+    "empty generation in list",
+  );
+  assert.equal(
+    genCheck(ready(""), { ...saved, generation: "" }),
+    false,
+    "empty generation in status",
+  );
+  assert.equal(
+    turns(stored({}, { dataset_version_id: "" }), { ...saved, generation: "" }),
+    false,
+    "empty generation in turns",
+  );
+  assert.equal(
+    turns(stored({ data: undefined }), { ...saved, data: undefined }),
+    false,
+    "undefined data",
+  );
+});
+
+test("chatRestoreState distinguishes duplicate Chat sections and confirms one drawn canvas", async () => {
+  const box = (w = 100, h = 100) => ({ width: w, height: h });
+  const makeCanvas = ({
+    w = 300,
+    h = 150,
+    layout = box(w, h),
+    visible = true,
+    parentHidden = false,
+    inked = true,
+  } = {}) => ({
+    width: w,
+    height: h,
+    parentElement: {
+      closest: (s) =>
+        s === '[aria-hidden="true"]' && parentHidden ? {} : null,
+    },
+    getBoundingClientRect: () => layout,
+    checkVisibility: () => visible,
+    getContext: () => ({
+      getImageData: () => ({
+        data: inked ? [0, 0, 0, 255] : [0, 0, 0, 0],
+      }),
+    }),
+  });
+  const makeNode = ({
+    text = "",
+    visible = true,
+    ariaHidden = false,
+    canvases = [],
+  } = {}) => ({
+    textContent: text,
+    closest: (s) => (s === '[aria-hidden="true"]' && ariaHidden ? {} : null),
+    getBoundingClientRect: () => (visible ? box() : box(0, 0)),
+    checkVisibility: () => visible,
+    querySelectorAll: (s) => (s === "canvas" ? canvases : []),
+  });
+  const makeTurn = ({
+    text = "Q",
+    expanded = true,
+    visible = true,
+    answers = [makeNode({ canvases: [makeCanvas()] })],
+  } = {}) => {
+    const parent = {
+      querySelector: (s) =>
+        s === ':scope > button[aria-expanded="true"]' && expanded ? {} : null,
+    };
+    const frame = {};
+    const container = { children: [frame, ...answers] };
+    frame.parentElement = container;
+    parent.parentElement = frame;
+    return {
+      textContent: text,
+      parentElement: parent,
+      closest: () => null,
+      getBoundingClientRect: () => (visible ? box() : box(0, 0)),
+      checkVisibility: () => visible,
+    };
+  };
+  const makeSection = ({
+    statuses = [],
+    alerts = [],
+    turns = [],
+    extraCanvases = [],
+  } = {}) => {
+    const answerCanvases = turns.flatMap((t) =>
+      t.parentElement.parentElement.parentElement.children
+        .slice(1)
+        .flatMap((n) => n.querySelectorAll("canvas")),
+    );
+    const allCanvases = [...answerCanvases, ...extraCanvases];
+    return {
+      querySelectorAll: (selector) => {
+        if (selector === '[role="status"]') return statuses;
+        if (selector === '[role="alert"], [aria-label="Read-only conversation"]')
+          return alerts;
+        if (selector === 'p[tabindex="-1"]') return turns;
+        if (selector === "canvas") return allCanvases;
+        return [];
+      },
+    };
+  };
+  const evalState = (sections, waiting) => {
+    const context = {
+      document: {
+        querySelectorAll: (s) =>
+          s === 'section[aria-label="Chat"]' ? sections : [],
+      },
+    };
+    if (!waiting) {
+      return chatRestoreNow(
+        {
+          evaluate: (fn, arg) =>
+            runInNewContext(`(${fn.toString()})`, context)(arg),
+        },
+        "Q",
+      );
+    }
+    let observed;
+    const page = {
+      waitForFunction: async (fn, arg) => {
+        observed = runInNewContext(`(${fn.toString()})`, context)(arg);
+        return { jsonValue: async () => observed };
+      },
+    };
+    return waitForRestoredChat(page, "Q");
+  };
+
+  assert.equal(evalState([], false), "absent");
+  assert.equal(await evalState([], true), false);
+  assert.equal(evalState([makeSection()], false), "empty");
+  assert.equal(await evalState([makeSection()], true), false);
+  assert.equal(
+    evalState([makeSection(), makeSection()], false),
+    "mismatch",
+    "legacy duplicate empty Chat sections must be mismatch",
+  );
+  assert.equal(
+    await evalState([makeSection(), makeSection()], true),
+    "mismatch",
+    "duplicate empty Chat sections while waiting must be mismatch",
+  );
+  assert.equal(
+    await evalState([makeSection({ turns: [makeTurn()] }), makeSection()], true),
+    "mismatch",
+  );
+  assert.equal(
+    evalState([makeSection({ extraCanvases: [makeCanvas()] })], false),
+    "mismatch",
+    "stray canvas in empty Chat section",
+  );
+
+  assert.equal(
+    evalState(
+      [makeSection({ statuses: [makeNode({ text: "Checking your previous chat." })] })],
+      false,
+    ),
+    "checking",
+  );
+  assert.equal(
+    await evalState(
+      [makeSection({ statuses: [makeNode({ text: "Checking your previous chat." })] })],
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    await evalState([makeSection({ alerts: [makeNode({ text: "Failed" })] })], true),
+    "notice",
+  );
+
+  assert.equal(
+    await evalState([makeSection({ turns: [makeTurn()] })], true),
+    "restored",
+  );
+  assert.equal(
+    evalState([makeSection({ turns: [makeTurn()] })], false),
+    "restored",
+  );
+  for (const canvasOpts of [
+    { inked: false },
+    { w: 0, h: 0 },
+    { layout: box(0, 150) },
+    { visible: false },
+    { parentHidden: true },
+  ]) {
+    const sec = [
+      makeSection({
+        turns: [makeTurn({ answers: [makeNode({ canvases: [makeCanvas(canvasOpts)] })] })],
+      }),
+    ];
+    assert.equal(evalState(sec, false), "pending");
+    assert.equal(await evalState(sec, true), false);
+  }
+  assert.equal(
+    await evalState(
+      [
+        makeSection({
+          turns: [
+            makeTurn({
+              answers: [makeNode({ canvases: [makeCanvas(), makeCanvas()] })],
+            }),
+          ],
+        }),
+      ],
+      true,
+    ),
+    "mismatch",
+    "two drawn canvases in answer",
+  );
+  assert.equal(
+    await evalState(
+      [
+        makeSection({
+          turns: [
+            makeTurn({
+              answers: [
+                makeNode({
+                  canvases: [makeCanvas(), makeCanvas({ inked: false })],
+                }),
+              ],
+            }),
+          ],
+        }),
+      ],
+      true,
+    ),
+    "mismatch",
+    "drawn plus undrawn canvas in answer",
+  );
+  assert.equal(
+    await evalState(
+      [
+        makeSection({
+          turns: [makeTurn()],
+          extraCanvases: [makeCanvas()],
+        }),
+      ],
+      true,
+    ),
+    "mismatch",
+    "stray canvas outside answer",
+  );
+  assert.equal(
+    await evalState(
+      [makeSection({ turns: [makeTurn({ expanded: false })] })],
+      true,
+    ),
+    "mismatch",
+  );
+  assert.equal(
+    await evalState([makeSection({ turns: [makeTurn({ text: "Other" })] })], true),
+    "mismatch",
+  );
+  assert.equal(
+    await evalState(
+      [
+        makeSection({
+          turns: [
+            makeTurn({
+              answers: [
+                makeNode({
+                  text: "This saved answer could not be restored.",
+                  canvases: [makeCanvas()],
+                }),
+              ],
+            }),
+          ],
+        }),
+      ],
+      true,
+    ),
+    "mismatch",
+  );
 });

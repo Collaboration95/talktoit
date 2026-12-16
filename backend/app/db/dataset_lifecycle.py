@@ -23,7 +23,7 @@ from typing import Annotated, BinaryIO, Literal, Self
 import duckdb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.db.data_profile import get_data_profile
+from app.db.data_profile import get_receipt_profile
 from app.state.app_state import AppStateRepository, DatasetVersion
 from app.state.cleanup_claims import ClaimError, authority_key, remove_entry
 
@@ -234,11 +234,19 @@ class DatasetLifecycle:
         """Expose synchronous fault boundaries for subprocess regression tests."""
 
     def _safe(self, path: Path) -> Path:
-        if not path.is_relative_to(self.root):
+        # Prove containment once, then check each managed component afresh.
+        # Walking from the root avoids probing through a symlinked ancestor.
+        root_parts = self.root.parts
+        path_parts = path.parts
+        root_len = len(root_parts)
+        relative = path_parts[root_len:]
+        if path_parts[:root_len] != root_parts or ".." in relative:
             raise DatasetRecoveryError()
-        for component in (path, *path.parents):
-            if not component.is_relative_to(self.root):
-                break
+        component = self.root
+        if component.is_symlink():
+            raise DatasetRecoveryError()
+        for name in relative:
+            component = component / name
             if component.is_symlink():
                 raise DatasetRecoveryError()
         return path
@@ -430,8 +438,25 @@ class DatasetLifecycle:
             raise DatasetRecoveryError() from exc
 
     def _pointer(self) -> _Pointer | None:
-        path = self._safe(self.root / "active.json")
-        return self._read_pointer(path) if path.exists() else None
+        # Open both components without following links on every pointer read.
+        # A failed read after opening must never look like an absent dataset.
+        try:
+            with _directory_fd(self.root) as root_fd:
+                try:
+                    stream = _open_regular_at(root_fd, "active.json")
+                    if stream is None:
+                        return None
+                    with stream:
+                        raw = stream.read(_MAX_JSON_BYTES + 1)
+                except OSError as exc:
+                    raise DatasetRecoveryError() from exc
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise DatasetRecoveryError() from exc
+        record = self._decode_record(raw, _Pointer)
+        assert isinstance(record, _Pointer)  # noqa: S101
+        return record
 
     def _read_pointer(self, path: Path) -> _Pointer:
         record = self._read(path, _Pointer)
@@ -488,7 +513,7 @@ class DatasetLifecycle:
                         f"ON c.{key} = p.id WHERE p.id IS NULL"
                     ).fetchone() != (0,):
                         raise DatasetRecoveryError()
-                profile = get_data_profile(conn)
+                profile = get_receipt_profile(conn)
                 start = profile.first_date.isoformat() if profile.first_date else None
                 end = profile.latest_date.isoformat() if profile.latest_date else None
                 if (dataset.coverage_start, dataset.coverage_end) != (start, end):

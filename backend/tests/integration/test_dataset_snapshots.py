@@ -23,8 +23,19 @@ from tests.integration.test_dataset_crash_recovery import CHILD, _child, _env
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
-def exports(tmp_path):
-    result = []
+def exports(tmp_path: Path, *, compact: bool = False) -> list[Path]:
+    """Write three export roots whose Running workout durations tell them apart.
+
+    ``compact`` keeps each root's routes and sentinel but writes only that
+    workout's sample opening tag, for lifecycle suites that read nothing else.
+    """
+    sample = (FIXTURES / "sample.xml").read_text()
+    if compact:
+        tag = next(line for line in sample.splitlines() if 'workoutActivityType="Running"' in line)
+        sample = f'<HealthData locale="en_SG">\n{tag}\n  </Workout>\n</HealthData>\n'
+        # Each state replaces this one anchor; without it the three exports would match.
+        assert sample.count('duration="45.5"') == 1
+    result: list[Path] = []
     for name, duration, latitude in (
         ("a", 45.5, "1.3521"),
         ("b", 999, "2.3521"),
@@ -34,11 +45,7 @@ def exports(tmp_path):
         routes = root / "workout-routes"
         routes.mkdir(parents=True)
         xml = root / "export.xml"
-        xml.write_text(
-            (FIXTURES / "sample.xml")
-            .read_text()
-            .replace('duration="45.5"', f'duration="{duration}"')
-        )
+        xml.write_text(sample.replace('duration="45.5"', f'duration="{duration}"'))
         gpx = (FIXTURES / "route.gpx").read_text().replace("1.3521", latitude)
         for route in ("route_2026-06-05_7.00am.gpx", "route_2026-06-08_6.00pm.gpx"):
             (routes / route).write_text(gpx)
@@ -80,7 +87,9 @@ def test_pointer_change_during_acquisition_retries_whole_tuple(dataset, tmp_path
 
     def read():
         with dataset_snapshot() as snapshot:
-            return duration(snapshot), snapshot.dataset.id, snapshot.export_root
+            version = snapshot.dataset
+            assert version is not None
+            return duration(snapshot), version.id, snapshot.export_root
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(read)
@@ -100,8 +109,11 @@ def test_leased_reader_survives_replacements_and_retirement(dataset, tmp_path):
 
     lifecycle, _, sources = dataset
     with dataset_snapshot() as snapshot:
-        old = snapshot.dataset.id
+        version = snapshot.dataset
         old_path = snapshot.database_path
+        assert version is not None
+        assert old_path is not None
+        old = version.id
         _child(tmp_path, "import", sources[1])
         _child(tmp_path, "import", sources[2])
         assert duration(snapshot) == 45.5
@@ -144,10 +156,12 @@ def test_cross_process_lease_blocks_unlink_but_not_tombstone(dataset, tmp_path):
         text=True,
     )
     try:
+        stdout = child.stdout
+        assert stdout is not None
         with selectors.DefaultSelector() as selector:
-            selector.register(child.stdout, selectors.EVENT_READ)
+            selector.register(stdout, selectors.EVENT_READ)
             assert selector.select(10), "reader did not acquire its lease"
-        assert json.loads(child.stdout.readline())["id"] == active.dataset.id
+        assert json.loads(stdout.readline())["id"] == active.dataset.id
         with pytest.raises(DatasetBusyError):
             lifecycle.delete(repo, timeout=0.03)
         assert lifecycle.active() is None
@@ -196,10 +210,12 @@ with DatasetLifecycle().writer_lock():
         text=True,
     )
     try:
+        stdout = child.stdout
+        assert stdout is not None
         with selectors.DefaultSelector() as selector:
-            selector.register(child.stdout, selectors.EVENT_READ)
+            selector.register(stdout, selectors.EVENT_READ)
             assert selector.select(10)
-        assert child.stdout.readline().strip() == "locked"
+        assert stdout.readline().strip() == "locked"
         old = lifecycle.active().dataset.id
         with pytest.raises(DatasetBusyError):
             lifecycle.delete(repo, timeout=0.03)
@@ -427,6 +443,63 @@ async def test_new_generation_cannot_append_to_old_conversation(dataset, tmp_pat
     assert repo.get_turns(conversation) == []
 
 
+@pytest.mark.asyncio
+async def test_chat_fallback_metadata_distinguishes_saved_active_from_removed_import(
+    dataset, tmp_path
+):
+    from app.api import chat
+    from app.main import create_app
+
+    _lifecycle, _repo, sources = dataset
+    app = create_app()
+    gateway = Mock(client=object(), model="stub")
+    gateway.complete = AsyncMock(side_effect=AssertionError("local fallback must not call model"))
+    app.dependency_overrides[chat._get_gateway] = lambda: gateway
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        active_a = (await client.get("/api/status")).json()["dataset"]["id"]
+        assert (await client.get("/api/settings?view=chat")).json()["dataset"]["id"] == active_a
+        cid = (await client.post("/api/conversations", json={"title": "Import A"})).json()["id"]
+        assert (await client.get("/api/conversations")).json()[0]["dataset_version_id"] == active_a
+        body = {"question": "Show my last run on 2026-06-01", "conversation_id": cid}
+
+        saved_res = await client.post("/api/chat", json=body)
+        assert saved_res.status_code == 200
+        saved = saved_res.json()
+        saved_turn_id = saved["metadata"]["turn_id"]
+        assert saved["template_id"] == "fallback" and saved["data"]["reason"] == "no_matching_data"
+        assert saved["metadata"]["dataset_version_id"] == active_a
+        assert isinstance(saved_turn_id, str) and saved_turn_id
+        turns = (await client.get(f"/api/conversations/{cid}/turns")).json()
+        assert [(t["id"], t["state"]) for t in turns] == [(saved_turn_id, "completed")]
+
+        _child(tmp_path, "import", sources[1])
+        active_b = (await client.get("/api/status")).json()["dataset"]["id"]
+        assert active_b != active_a
+        assert (await client.get("/api/settings?view=chat")).json()["dataset"]["id"] == active_b
+        conflict = await client.post("/api/chat", json=body)
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"]["code"] == "data_unavailable"
+        assert (await client.get(f"/api/conversations/{cid}/turns")).json() == turns
+
+        deleted = await client.request(
+            "DELETE", "/api/settings/health", json={"confirm": True, "scope": "health"}
+        )
+        assert deleted.status_code == 200
+        assert (await client.get("/api/status")).json()["dataset"] is None
+        assert (await client.get("/api/settings?view=chat")).json()["dataset"] is None
+        unsaved_res = await client.post("/api/chat", json=body)
+        assert unsaved_res.status_code == 200
+        unsaved = unsaved_res.json()
+        assert (
+            unsaved["template_id"] == "fallback" and unsaved["data"]["reason"] == "no_matching_data"
+        )
+        assert unsaved["metadata"]["dataset_version_id"] is None
+        assert unsaved["metadata"]["turn_id"] is None
+        assert (await client.get(f"/api/conversations/{cid}/turns")).json() == turns
+    gateway.complete.assert_not_awaited()
+
+
 def test_unbound_connection_cannot_borrow_managed_identity(dataset):
     import duckdb
 
@@ -552,6 +625,7 @@ async def test_startup_recovers_owned_jobs_without_unlinking_leased_deleted_data
     monkeypatch.setattr(settings, "_local_readiness", lambda config: {})
     with dataset_snapshot() as old:
         database = old.database_path
+        assert database is not None
         with pytest.raises(DatasetBusyError):
             lifecycle.delete(repo, timeout=0)
         for _ in range(2):
@@ -655,7 +729,9 @@ run.main()
     )
 
     def ready():
-        return any(line.strip() == "IMPORT_READY" for line in iter(child.stdout.readline, ""))
+        stdout = child.stdout
+        assert stdout is not None
+        return any(line.strip() == "IMPORT_READY" for line in iter(stdout.readline, ""))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         query = asyncio.create_task(client.post("/api/chat", json={"question": "Show my last run"}))
@@ -706,7 +782,9 @@ def test_retained_pointer_interruption_preserves_last_good_copy(dataset, tmp_pat
         _child(tmp_path, "startup")
         with dataset_snapshot() as snapshot:
             assert duration(snapshot) == 999
-            assert snapshot.dataset.id == repo.get_active().id
+            version = snapshot.dataset
+            assert version is not None
+            assert version.id == repo.get_active().id
             assert snapshot.export_root == sources[1].parent
         assert (lifecycle.root / "generations" / old_id / "health.duckdb").exists()
         with lifecycle.writer_lock():

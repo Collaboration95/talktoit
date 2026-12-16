@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 
 export const endpoints = Object.freeze({
   status: "/api/status",
@@ -25,6 +26,20 @@ const failure = (row) =>
   row.body_error !== null ||
   row.parse_error !== null ||
   (row.status !== null && row.status >= 400);
+const delivered = (row) =>
+  row.method === "GET" &&
+  row.status === 200 &&
+  row.body_complete &&
+  row.finished_resolved &&
+  !failure(row);
+// The Chat restore reads the conversation list and one saved transcript.
+const restoreRead = (path) =>
+  path === "/api/conversations"
+    ? "list"
+    : /^\/api\/conversations\/[^/]+\/turns$/.test(path)
+      ? "turns"
+      : null;
+const nonEmpty = (value) => typeof value === "string" && value.length > 0;
 
 export function panelExpectations(
   phase,
@@ -61,6 +76,24 @@ export function panelExpectations(
   }));
 }
 
+// A build declared with restore reads the list, then status, then this chat's
+// saved turns, once each and in that order. The run declares it and observed
+// rows never do. A build declared without restore needs no identity.
+export function restoreExpectations(chatResume, saved) {
+  assert.ok([0, 1].includes(chatResume), "phase-chat-resume");
+  if (!chatResume) return [];
+  assert.ok(
+    nonEmpty(saved.conversationId) && nonEmpty(saved.turnId),
+    "phase-chat-identity",
+  );
+  const id = encodeURIComponent(saved.conversationId);
+  return [
+    { path: "/api/conversations" },
+    { endpoint: "status" },
+    { path: `/api/conversations/${id}/turns` },
+  ];
+}
+
 // Document lifecycle networkidle is intentionally absent. Body delivery and UI
 // application are separate barriers. Recheck exact counts after rendering too.
 export async function settlePhase(_page, phase, rendered) {
@@ -69,6 +102,65 @@ export async function settlePhase(_page, phase, rendered) {
   await rendered();
   phase.assertComplete();
 }
+
+const safely = (check) => (body, saved) => {
+  try {
+    return check(body, saved) === true;
+  } catch {
+    return false;
+  }
+};
+// Each serial restore read must match this chat, its import and the first
+// answer, data included. Only the fixed criterion can fail, so no body or
+// identity reaches an error.
+export const restoreChecks = Object.freeze([
+  [
+    "chat-resume-list",
+    safely((list, saved) => {
+      const rows = list.filter((row) => row.id === saved.conversationId);
+      return (
+        rows.length === 1 &&
+        [0, false].includes(rows[0].archived) &&
+        nonEmpty(saved.generation) &&
+        rows[0].dataset_version_id === saved.generation
+      );
+    }),
+  ],
+  [
+    "chat-resume-generation",
+    safely(
+      (status, saved) =>
+        status.readiness === "ready" &&
+        nonEmpty(saved.generation) &&
+        status.dataset.id === saved.generation,
+    ),
+  ],
+  [
+    "chat-resume-turns",
+    safely(([turn, ...extra], saved) => {
+      if (extra.length || typeof turn.response_json !== "string") return false;
+      const { template_id, data, narrative, metadata } = JSON.parse(
+        turn.response_json,
+      );
+      return (
+        nonEmpty(turn.id) &&
+        turn.id === saved.turnId &&
+        turn.conversation_id === saved.conversationId &&
+        turn.question === saved.question &&
+        turn.state === "completed" &&
+        template_id === "trend_chart" &&
+        typeof narrative === "string" &&
+        metadata.api_version === "v1" &&
+        metadata.provenance === "deterministic_local" &&
+        metadata.turn_id === saved.turnId &&
+        nonEmpty(saved.generation) &&
+        metadata.dataset_version_id === saved.generation &&
+        saved.data !== undefined &&
+        isDeepStrictEqual(data, saved.data)
+      );
+    }),
+  ],
+]);
 
 export class RequestLedger {
   constructor(page, { timeout = 30000 } = {}) {
@@ -81,6 +173,7 @@ export class RequestLedger {
     this.requests = new Map();
     this.responses = new Map();
     this.listeners = new Set();
+    this.waiters = new Set();
     this.handlers = {
       request: (request) => this.started(request),
       response: (response) => this.headers(response),
@@ -106,20 +199,33 @@ export class RequestLedger {
     for (const [name, handler] of Object.entries(this.handlers))
       page.on(name, handler);
   }
-  begin(name, expected) {
+  // A restore phase also owns its conversation reads, in declared order.
+  begin(name, expected, { restore = false } = {}) {
     assert.ok(phases.includes(name), "phase-name");
     const phase = {
       name,
+      restore,
       epoch: ++this.epoch,
-      expected: expected.map(({ endpoint, query }) => {
-        assert.ok(Object.hasOwn(endpoints, endpoint), "phase-endpoint");
-        const url = new URL(endpoints[endpoint], "http://synthetic");
-        for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
-        return signature(url);
-      }),
+      expected: expected.map(
+        ({ endpoint, path = endpoints[endpoint], query = {} }) => {
+          assert.ok(
+            Object.hasOwn(endpoints, endpoint) ||
+              (restore && restoreRead(path) !== null),
+            "phase-endpoint",
+          );
+          const url = new URL(path, "http://synthetic");
+          for (const [k, v] of Object.entries(query))
+            url.searchParams.set(k, v);
+          return signature(url);
+        },
+      ),
     };
     phase.assertComplete = () => this.assertPhase(phase);
     phase.waitForBodies = () => this.waitFor(phase);
+    phase.read = async (count) => {
+      await this.waitFor(phase, count);
+      return this.parsedBody(this.phaseRows(phase)[count - 1]);
+    };
     phase.bodies = async () =>
       Object.fromEntries(
         await Promise.all(
@@ -143,6 +249,7 @@ export class RequestLedger {
       panel:
         url.pathname.startsWith("/api/dashboard/") ||
         url.pathname === "/api/status",
+      restore: restoreRead(url.pathname),
       url: request.url(),
       signature: signature(url),
       method: request.method(),
@@ -219,7 +326,11 @@ export class RequestLedger {
     );
   }
   phaseRows(phase) {
-    return this.rows.filter((row) => row.epoch === phase.epoch && row.panel);
+    return this.rows.filter(
+      (row) =>
+        row.epoch === phase.epoch &&
+        (row.panel || (phase.restore && row.restore !== null)),
+    );
   }
   assertPhase(phase) {
     const rows = this.phaseRows(phase);
@@ -228,9 +339,11 @@ export class RequestLedger {
       phase.expected.length,
       "phase-exact-request-count",
     );
+    // A restore phase is serial, so its order is part of the contract.
+    const order = (list) => (phase.restore ? list : [...list].sort());
     assert.deepEqual(
-      rows.map((row) => row.signature).sort(),
-      [...phase.expected].sort(),
+      order(rows.map((row) => row.signature)),
+      order(phase.expected),
       "phase-scope-or-generation-mismatch",
     );
     assert.ok(
@@ -241,51 +354,62 @@ export class RequestLedger {
         ),
       "phase-pending-or-failed-panel",
     );
-    assert.ok(
-      rows.every(
-        (row) =>
-          row.method === "GET" &&
-          row.status === 200 &&
-          row.body_complete &&
-          row.finished_resolved &&
-          !failure(row),
-      ),
-      "phase-delivery-failed-or-pending",
-    );
+    assert.ok(rows.every(delivered), "phase-delivery-failed-or-pending");
   }
   changed() {
     for (const check of [...this.listeners]) check();
   }
-  waitFor(phase) {
+  // Shared deadline waiter. A check returns an Error to reject, true to
+  // resolve or false to keep waiting. close() rejects every pending waiter.
+  until(check, deadline) {
     return new Promise((resolve, reject) => {
       const finish = (error) => {
         clearTimeout(timer);
-        this.listeners.delete(check);
+        this.listeners.delete(listener);
+        this.waiters.delete(finish);
         if (error) reject(error);
         else resolve();
       };
-      const check = () => {
-        const rows = this.phaseRows(phase);
-        if (
-          this.rows.filter((row) => row.panel).some(failure) ||
-          rows.length > phase.expected.length ||
-          rows.some((row) => !phase.expected.includes(row.signature))
-        )
-          return finish(new Error("phase-request-failed-or-unexpected"));
-        try {
-          this.assertPhase(phase);
-          finish();
-        } catch {
-          /* event or deadline will retry */
-        }
+      const listener = () => {
+        const outcome = check();
+        if (outcome) finish(outcome === true ? undefined : outcome);
       };
       const timer = setTimeout(
-        () => finish(new Error("phase-body-deadline")),
+        () => finish(new Error(deadline)),
         this.timeout,
       );
-      this.listeners.add(check);
-      check();
+      this.listeners.add(listener);
+      this.waiters.add(finish);
+      listener();
     });
+  }
+  // With a count, resolve once that serial prefix is delivered. A failed,
+  // extra, out-of-order or non-GET read fails at once instead of waiting.
+  waitFor(phase, count = phase.expected.length) {
+    return this.until(() => {
+      const rows = this.phaseRows(phase);
+      if (
+        this.rows.filter((row) => row.panel).some(failure) ||
+        rows.some(failure) ||
+        rows.length > phase.expected.length ||
+        rows.some(
+          (row, i) =>
+            row.method !== "GET" ||
+            (phase.restore
+              ? row.signature !== phase.expected[i]
+              : !phase.expected.includes(row.signature)),
+        )
+      )
+        return new Error("phase-request-failed-or-unexpected");
+      if (count < phase.expected.length)
+        return rows.length >= count && rows.slice(0, count).every(delivered);
+      try {
+        this.assertPhase(phase);
+        return true;
+      } catch {
+        return false; /* event or deadline will retry */
+      }
+    }, "phase-body-deadline");
   }
   // Classification is diagnostic. Even evidenced intentional cancels always
   // fail assertNormal and remain in raw/public aggregate counters.
@@ -352,31 +476,16 @@ export class RequestLedger {
   }
   async drain() {
     const phase = { epoch: this.epoch };
-    await new Promise((resolve, reject) => {
-      const finish = (error) => {
-        clearTimeout(timer);
-        this.listeners.delete(check);
-        if (error) reject(error);
-        else resolve();
-      };
-      const check = () => {
-        if (
-          this.rows.every(
-            (row) =>
-              row.transport_error ||
-              row.body_error ||
-              (row.body_complete && row.finished_resolved),
-          )
-        )
-          finish();
-      };
-      const timer = setTimeout(
-        () => finish(new Error("ledger-body-deadline")),
-        this.timeout,
-      );
-      this.listeners.add(check);
-      check();
-    });
+    await this.until(
+      () =>
+        this.rows.every(
+          (row) =>
+            row.transport_error ||
+            row.body_error ||
+            (row.body_complete && row.finished_resolved),
+        ),
+      "ledger-body-deadline",
+    );
     return phase;
   }
   numeric() {
@@ -421,8 +530,13 @@ export class RequestLedger {
   close() {
     for (const [name, handler] of Object.entries(this.handlers))
       this.page.off(name, handler);
+    for (const finish of [...this.waiters]) finish(new Error("ledger-closed"));
   }
 }
+
+// The numeric receipt of an attempted trial whose ledger observed no request.
+export const emptyNumeric = () =>
+  RequestLedger.prototype.numeric.call({ rows: [] });
 
 export function validateNumeric(value) {
   const keys = [

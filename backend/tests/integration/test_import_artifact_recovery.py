@@ -22,6 +22,48 @@ def _environment(monkeypatch, tmp_path):
     return DatasetLifecycle()
 
 
+def test_archive_files_share_one_recoverable_import_operation(monkeypatch, tmp_path):
+    lifecycle = _environment(monkeypatch, tmp_path)
+    operation = ImportOperation.create(lifecycle, archive=True)
+    paths = [operation.archive_path, operation.upload_path]
+    try:
+        for path in paths:
+            with operation.upload_writer(path) as output:
+                output.write(b"synthetic")
+            assert path.stat().st_mode & 0o077 == 0
+            with pytest.raises(ValueError, match="upload"):
+                with operation.upload_writer(path):
+                    pytest.fail("Only newly allocated files should be written")
+        recover_imports()
+        assert all(path.read_bytes() == b"synthetic" for path in paths)
+    finally:
+        operation.close()
+    recover_imports()
+    assert all(not path.exists() for path in paths)
+
+
+@pytest.mark.parametrize("name", ["upload.xml", "upload.zip"])
+def test_archive_writer_and_recovery_preserve_replaced_files(monkeypatch, tmp_path, name):
+    lifecycle = _environment(monkeypatch, tmp_path)
+    operation = ImportOperation.create(lifecycle, archive=True)
+    path = operation.directory / name
+    private_copy = path.with_suffix(".original")
+    try:
+        path.rename(private_copy)
+        path.write_bytes(b"")
+        with pytest.raises(ValueError, match="upload"):
+            with operation.upload_writer(path):
+                pytest.fail("The output must still be the allocated file")
+    finally:
+        operation.close()
+    recover_imports()
+    assert path.exists()
+    assert private_copy.exists()
+    assert not (
+        operation.archive_path if path == operation.upload_path else operation.upload_path
+    ).exists()
+
+
 def test_dead_operation_cleanup_is_idempotent_and_preserves_unknowns(monkeypatch, tmp_path):
     lifecycle = _environment(monkeypatch, tmp_path)
     root = tmp_path / "shards"
@@ -163,12 +205,12 @@ async def test_restart_keeps_public_job_shape_and_honest_interrupted_state(monke
     operation.close()
     recover_imports(lifecycle, AppStateRepository())
     manager = ImportJobManager()
-    job = manager.get(operation.id)
+    job = await manager.get(operation.id)
     assert job is not None
     assert job.state == "failed"
     assert job.progress == 0
     assert job.error == "The import was interrupted. Choose your export to try again."
-    assert manager.list()[0] == job
+    assert (await manager.list())[0] == job
     assert set(job.model_dump()) == {
         "id",
         "filename",
@@ -187,17 +229,19 @@ async def test_restart_keeps_public_job_shape_and_honest_interrupted_state(monke
 async def test_partial_upload_cancellation_is_owned_and_recovers(monkeypatch, tmp_path):
     import asyncio
 
+    from fastapi import Request
+
     from app.api import imports
 
     lifecycle = _environment(monkeypatch, tmp_path)
 
-    class Request:
+    class CancelledUpload(Request):
         async def stream(self):
             yield b"<HealthData>"
             raise asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
-        await imports._write_upload(Request(), "export.xml")
+        await imports._write_upload(CancelledUpload({"type": "http"}), "export.xml")
     recover_imports(lifecycle, AppStateRepository())
     assert not list((lifecycle.root / "imports").glob("*/upload.xml"))
 
@@ -272,9 +316,9 @@ async def test_timeout_has_terminal_safe_job_and_no_owned_orphans(monkeypatch, t
     monkeypatch.setattr(imports.subprocess, "Popen", slow_import)
     monkeypatch.setattr(imports, "IMPORT_TIMEOUT_SECONDS", 0.05)
     manager = imports.ImportJobManager()
-    job = manager.start("export.xml", operation.upload_path)
+    job = await manager.start("export.xml", operation.upload_path)
     await asyncio.gather(*list(manager._tasks))
-    result = manager.get(job.id)
+    result = await manager.get(job.id)
     assert result is not None and result.state == "failed"
     assert result.progress == 0
     assert str(tmp_path) not in result.model_dump_json()
@@ -285,18 +329,31 @@ async def test_timeout_has_terminal_safe_job_and_no_owned_orphans(monkeypatch, t
 @pytest.mark.parametrize(
     "boundary,expected", [("staging_created", "failed"), ("pointer_committed", "succeeded")]
 )
-def test_importer_sigkill_reconciles_job_with_activation(monkeypatch, tmp_path, boundary, expected):
+@pytest.mark.parametrize("as_zip", [False, True], ids=["xml", "zip"])
+def test_importer_sigkill_reconciles_job_with_activation(
+    monkeypatch, tmp_path, boundary, expected, as_zip
+):
+    from zipfile import ZipFile
+
     from app.state.import_artifacts import JobRecord
     from tests.integration.test_dataset_crash_recovery import CHILD
 
     lifecycle = _environment(monkeypatch, tmp_path)
-    operation = ImportOperation.create(lifecycle)
+    operation = ImportOperation.create(lifecycle, archive=as_zip)
     fixture = Path(__file__).resolve().parent.parent / "fixtures" / "sample.xml"
-    operation.upload_path.write_bytes(fixture.read_bytes())
+    source = operation.archive_path if as_zip else operation.upload_path
+    if as_zip:
+        with ZipFile(source, "w") as archive:
+            archive.write(fixture, "export.xml")
+            archive.write(
+                fixture.with_name("route.gpx"), "workout-routes/route_2026-06-05_7.00am.gpx"
+            )
+    else:
+        source.write_bytes(fixture.read_bytes())
     operation.save_job(
         JobRecord(
             id=operation.id,
-            filename="export.xml",
+            filename="export.zip" if as_zip else "export.xml",
             state="running",
             progress=0,
             created_at="2026-10-22T00:00:00+00:00",
@@ -311,7 +368,14 @@ def test_importer_sigkill_reconciles_job_with_activation(monkeypatch, tmp_path, 
         TTI_INGEST_WORKERS="1",
     )
     result = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", CHILD, "import", str(operation.upload_path)],
+        [
+            sys.executable,
+            "-c",
+            CHILD,
+            "import",
+            str(source),
+            *(["--include-routes"] if as_zip else []),
+        ],
         env=environment,
         pass_fds=(operation.fd,),
         capture_output=True,
@@ -319,22 +383,35 @@ def test_importer_sigkill_reconciles_job_with_activation(monkeypatch, tmp_path, 
         timeout=30,
     )
     assert result.returncode == -signal.SIGKILL
+    if as_zip:
+        assert operation.upload_path.read_bytes() == fixture.read_bytes()
+        assert operation.archive_path.is_file()
     operation.close()
-    previous = None
+    job = None
     for _ in range(2):
         jobs = recover_imports(lifecycle, AppStateRepository())
-        if previous is not None:
-            assert jobs[0] == previous
-        previous = jobs[0]
-        assert jobs[0].state == expected
-        assert str(tmp_path) not in jobs[0].model_dump_json()
+        assert job is None or jobs[0] == job
+        job = jobs[0]
+        assert job.state == expected
+        assert str(tmp_path) not in job.model_dump_json()
+    assert job is not None
     assert not operation.upload_path.exists()
+    assert not operation.archive_path.exists()
     assert not list((lifecycle.root / "staging").glob("*/health.duckdb"))
     if expected == "succeeded":
         active = lifecycle.active()
         assert active is not None and active.database_path.exists()
         assert active.dataset.counts["records"] == 40
-        assert jobs[0].report == {"dataset_version_id": active.dataset.id}
+        assert job.report == {"dataset_version_id": active.dataset.id}
+        if as_zip:
+            from app.db.connection import dataset_snapshot
+            from app.ingest.archive_routes import read_archive_route
+
+            with dataset_snapshot() as snapshot:
+                track = read_archive_route(snapshot.connection, 1)
+                assert track is not None and track.state == "available"
+    else:
+        assert not lifecycle.has_pointer()
 
 
 def test_safe_persisted_report_filters_raw_output_and_paths(monkeypatch, tmp_path):
@@ -360,7 +437,8 @@ def test_safe_persisted_report_filters_raw_output_and_paths(monkeypatch, tmp_pat
             },
         )
     )
-    job = load_jobs(lifecycle)[0]
+    job = operation.read_record().job
+    assert job is not None
     assert job.report == {
         "mode": "v2",
         "dataset_version_id": "ds_test",
@@ -369,7 +447,10 @@ def test_safe_persisted_report_filters_raw_output_and_paths(monkeypatch, tmp_pat
         "timing_seconds": {"total_time_seconds": 0.1},
     }
     assert str(tmp_path) not in job.model_dump_json()
+    assert load_jobs(lifecycle)[0].report is None
     operation.close()
+    recover_imports(lifecycle)
+    assert load_jobs(lifecycle)[0].report == job.report
 
 
 def test_completed_job_retains_measured_report_after_restart(monkeypatch, tmp_path):
@@ -409,4 +490,6 @@ def test_completed_job_retains_measured_report_after_restart(monkeypatch, tmp_pa
     for _ in range(2):
         recovered = recover_imports(lifecycle, AppStateRepository())[0]
         assert recovered == job
-        assert recovered.report["counts"]["records"] == 40
+        assert recovered.report is not None
+        counts = recovered.report["counts"]
+        assert isinstance(counts, dict) and counts["records"] == 40

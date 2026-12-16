@@ -56,6 +56,8 @@ export interface ProviderConfig {
   litert_model: string | null
   litert_base_url: string | null
   egress_categories: string[]
+  hosted_endpoint_blocked?: boolean
+  hosted_api_key_missing?: boolean
   litert_status?: LitertStatus
   litert_health?: LitertHealth | null
 }
@@ -86,6 +88,29 @@ export interface Settings {
 export type ClearScope = 'cache' | 'history' | 'diagnostics' | 'health'
 
 export type DestroyResult = { cleared?: number; deleted?: number; scope: ClearScope }
+
+/** First and last usable local day per trend. Gaps inside the interval are possible. */
+export type MetricCoverage = Record<string, { start: string; end: string }>
+
+/** The chat landing page never needs endpoint details, storage or a model health probe. */
+export interface ChatSettings {
+  dataset:
+    | (Pick<DatasetVersion, 'coverage_start' | 'coverage_end' | 'counts'> & {
+        id?: string | null
+      })
+    | null
+  provider: Pick<ProviderConfig, 'provider' | 'mode' | 'hosted_endpoint_blocked'>
+  quality: Pick<Settings['quality'], 'metric_states'> & { metric_coverage?: MetricCoverage }
+}
+
+export async function fetchChatSettings(signal?: AbortSignal): Promise<ChatSettings> {
+  const response = await checkedFetch(
+    '/api/settings?view=chat',
+    signal ? { signal } : undefined,
+    'Chat settings request failed',
+  )
+  return response.json() as Promise<ChatSettings>
+}
 
 export async function fetchSettings(signal?: AbortSignal): Promise<Settings> {
   const response = await checkedFetch(

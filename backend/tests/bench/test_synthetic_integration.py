@@ -205,7 +205,7 @@ async def test_workload_leases_fresh_state_retention_ownership_and_no_active(tmp
     from app.llm.cache_keys import CACHE_KEY_VERSION
     from app.state.app_state import AppStateRepository
 
-    assert CACHE_KEY_VERSION == "chat-cache-v8"
+    assert CACHE_KEY_VERSION == "chat-cache-v27"
     env = isolated_environment(tmp_path)
     source = tmp_path / "synthetic.xml"
     ids = []
@@ -274,9 +274,11 @@ async def test_workload_leases_fresh_state_retention_ownership_and_no_active(tmp
         @contextmanager
         def counted_snapshot(*args, **kwargs):
             with dataset_snapshot(*args, **kwargs) as snapshot:
-                assert snapshot.dataset.id == ids[-1]
+                version = snapshot.dataset
+                assert version is not None
+                assert version.id == ids[-1]
                 assert lifecycle.generation_is_leased(ids[-1])
-                leased.append(snapshot.dataset.id)
+                leased.append(version.id)
                 yield snapshot
 
         with monkeypatch.context() as scoped:
@@ -312,3 +314,72 @@ async def test_workload_leases_fresh_state_retention_ownership_and_no_active(tmp
             with pytest.raises(RuntimeError, match="synthetic_generation_mismatch"):
                 await workload.run_http()
         assert lifecycle.active() is None
+
+
+async def test_workload_run_http_skips_dotenv_discovery_and_restores_client_state(
+    tmp_path, monkeypatch
+):
+    from app.bench import workload
+    from app.bench.synthetic import BACKEND, isolated_environment
+    from app.llm import client as llm_client
+
+    env = isolated_environment(tmp_path)
+    source = tmp_path / "synthetic.xml"
+    write_corpus(source, CorpusSpec("small", records=24, workouts=6, days=3, seed=137))
+    result = synthetic.measure_process(
+        [
+            sys.executable,
+            "-m",
+            "app.ingest.run",
+            str(source),
+            "--workers",
+            "1",
+            "--report-json",
+        ],
+        cwd=BACKEND,
+        env=env,
+        timeout=90,
+    )
+    generation_id = json.loads(result.stdout.splitlines()[-1])["dataset_version_id"]
+
+    loader_calls = 0
+
+    def forbid_dotenv(*_args, **_kwargs):
+        nonlocal loader_calls
+        loader_calls += 1
+        raise AssertionError("synthetic benchmark must not attempt dotenv loading")
+
+    monkeypatch.setattr(llm_client, "_load_repo_env_defaults", forbid_dotenv)
+    monkeypatch.setattr(llm_client, "_read_env_file", forbid_dotenv)
+    monkeypatch.setattr(llm_client, "_env_loaded", False)
+    monkeypatch.setattr(llm_client, "_file_defaults", None)
+
+    fresh = tmp_path / "fresh-ok"
+    fresh.mkdir()
+    fresh_env = isolated_environment(fresh)
+    fresh_env["TTI_DB_PATH"] = env["TTI_DB_PATH"]
+    fresh_env["TTI_BENCH_GENERATION_ID"] = generation_id
+    with patch.dict(os.environ, fresh_env, clear=True):
+        metrics, counts, network_calls = await workload.run_http()
+
+    assert loader_calls == 0
+    assert metrics["profile_calls"] == 4
+    assert len(counts) == 9
+    assert network_calls == 0
+    assert llm_client._env_loaded is False
+    assert llm_client._file_defaults is None
+
+    sentinel_defaults = ({"LLM_MODEL": "synthetic-sentinel"}, {})
+    monkeypatch.setattr(llm_client, "_file_defaults", sentinel_defaults)
+    bad = tmp_path / "fresh-bad"
+    bad.mkdir()
+    bad_env = isolated_environment(bad)
+    bad_env["TTI_DB_PATH"] = env["TTI_DB_PATH"]
+    bad_env["TTI_BENCH_GENERATION_ID"] = "mismatched-generation"
+    with patch.dict(os.environ, bad_env, clear=True):
+        with pytest.raises(RuntimeError, match="synthetic_generation_mismatch"):
+            await workload.run_http()
+
+    assert loader_calls == 0
+    assert llm_client._env_loaded is False
+    assert llm_client._file_defaults is sentinel_defaults

@@ -32,7 +32,9 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/sample.xml"
 
 
 def test_actual_helpers_filters_cursor_order_nulls_and_real_plans(monkeypatch):
+    from app.bench.report import PlanVariant
     from app.bench.workload import workout_plan_variants
+    from app.models.templates import WorkoutCardData
 
     calls = {"latest": [], "ranked": [], "paged": []}
     for name, helper in (
@@ -72,16 +74,26 @@ def test_actual_helpers_filters_cursor_order_nulls_and_real_plans(monkeypatch):
     assert all(run.evidence.operator_cardinality is None for run in runs.values())
     first = runs["paged_broad_first"].result
     second = runs["paged_broad_next"].result
+    assert isinstance(first, list) and isinstance(second, list)  # Paged helpers return rows.
     assert [row[0] for row in first + second] == [3, 2]
     assert first[0][2] > second[0][2]
     assert first[0][7] == 45000
     assert second[0][7] is None  # The strength workout has no measured distance.
-    assert runs["latest_broad"].result.workout_id == first[0][0]
-    assert runs["latest_selective"].result.workout_id == first[0][0]
+    for latest in (runs["latest_broad"].result, runs["latest_selective"].result):
+        assert isinstance(latest, WorkoutCardData)  # The latest helper returns one card.
+        assert latest.workout_id == first[0][0]
     paged = calls["paged"]
-    for index, scope in enumerate(("broad", "date", "type", "source", "selective")):
-        original = runs[f"paged_{scope}_first"].result
-        following = runs[f"paged_{scope}_next"].result
+    pages: tuple[tuple[str, PlanVariant, PlanVariant], ...] = (
+        ("broad", "paged_broad_first", "paged_broad_next"),
+        ("date", "paged_date_first", "paged_date_next"),
+        ("type", "paged_type_first", "paged_type_next"),
+        ("source", "paged_source_first", "paged_source_next"),
+        ("selective", "paged_selective_first", "paged_selective_next"),
+    )
+    for index, (scope, first_name, next_name) in enumerate(pages):
+        original = runs[first_name].result
+        following = runs[next_name].result
+        assert isinstance(original, list) and isinstance(following, list)
         assert original  # Scope is anchored to an actual fixture result.
         cursor = original[-1]
         first_call, next_call = paged[index * 2 : index * 2 + 2]
@@ -123,10 +135,13 @@ def test_plan_evidence_rejects_unstructured_or_invented_operator_statistics():
         "result_rows": 1,
         "operator_cardinality": None,
     }
+
+    def rejected(changes: dict[str, object]) -> list[tuple[str, tuple[int | str, ...]]]:
+        with pytest.raises(ValidationError) as error:
+            PlanEvidence.model_validate({**evidence.model_dump(), **changes})
+        return [(item["type"], item["loc"]) for item in error.value.errors()]
+
     for field in ("sql", "params", "raw_plan", "path", "rows", "question"):
-        with pytest.raises(ValidationError):
-            PlanEvidence.model_validate({**evidence.model_dump(), field: "PRIVATE_SENTINEL"})
-    with pytest.raises(ValidationError):
-        PlanEvidence(success=True, result_rows=-1)
-    with pytest.raises(ValidationError):
-        PlanEvidence(success=True, result_rows=1, operator_cardinality=100)
+        assert rejected({field: "PRIVATE_SENTINEL"}) == [("extra_forbidden", (field,))]
+    assert rejected({"result_rows": -1}) == [("greater_than_equal", ("result_rows",))]
+    assert rejected({"operator_cardinality": 100}) == [("none_required", ("operator_cardinality",))]

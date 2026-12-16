@@ -1,217 +1,354 @@
-import { useEffect, useState } from 'react'
-import type {
-  DiagnosticsCategory,
-  DiagnosticsEventsResponse,
-  DiagnosticsSummary,
-} from '@/api/diagnostics'
+import { useEffect, useId, useRef, useState } from 'react'
+import { useDiagnosticsData } from '@/components/diagnostics-data'
+import { DiagnosticsExportPanel } from '@/components/diagnostics-export-panel'
 import {
-  clearDiagnostics,
-  exportDiagnostics,
-  fetchDiagnosticsEvents,
-  fetchDiagnosticsSummary,
-} from '@/api/diagnostics'
-import { formatNumber } from '@/lib/format'
+  buildCacheOutcomeBreakdown,
+  buildLatencyRows,
+  buildStatusBreakdown,
+} from '@/components/diagnostics-format'
+import {
+  DiagnosticsBreakdownCards,
+  DiagnosticsLatencyTable,
+  DiagnosticsOverviewStrip,
+  DiagnosticsRecentEventsSection,
+  FOCUS_RING,
+  RECENT_EVENTS_LIMIT,
+} from '@/components/diagnostics-tables'
+import './diagnostics-view.css'
 
-const CATEGORY_LABELS: Record<DiagnosticsCategory, string> = {
-  import: 'Import pipeline',
-  query: 'Local queries',
-  chat: 'Chat requests',
-  planner: 'Question planning',
-  narrator: 'Narrative writing',
-  panel: 'Dashboard panels',
-  app: 'Application lifecycle',
-  benchmark: 'Performance benchmarks',
-}
+type FocusTarget =
+  | 'refresh'
+  | 'export'
+  | 'copy'
+  | 'manual-copy'
+  | 'clear'
+  | 'confirm-clear'
+  | 'clear-notice'
+  | 'retry-error'
+  | 'retry-summary'
+  | 'retry-events'
+  | 'events-heading'
 
-type LoadState = 'loading' | 'ready' | 'error'
+const ACTION_BUTTON_CLASSES = {
+  neutral: `tti-diag-btn tti-diag-btn-neutral ${FOCUS_RING}`,
+  accent: `tti-diag-btn tti-diag-btn-quiet ${FOCUS_RING}`,
+  warning: `tti-diag-btn tti-diag-btn-warning ${FOCUS_RING}`,
+  danger: `tti-diag-btn tti-diag-btn-danger ${FOCUS_RING}`,
+  dangerOutline: `tti-diag-btn tti-diag-btn-danger-outline ${FOCUS_RING}`,
+} as const
 
-function durationLabel(ms: number | null | undefined): string {
-  return ms === null || ms === undefined ? '—' : `${formatNumber(ms)} ms`
-}
+function useDiagnosticsFocus(busy: boolean) {
+  const nodesRef = useRef<Partial<Record<FocusTarget, HTMLElement | null>>>({})
+  const pendingRef = useRef<{ target: FocusTarget; origin: HTMLElement } | null>(null)
 
-export function DiagnosticsView() {
-  const [summary, setSummary] = useState<DiagnosticsSummary | null>(null)
-  const [events, setEvents] = useState<DiagnosticsEventsResponse | null>(null)
-  const [state, setState] = useState<LoadState>('loading')
-  const [error, setError] = useState<string | null>(null)
-  const [clearing, setClearing] = useState(false)
-  const [confirmingClear, setConfirmingClear] = useState(false)
-  const [exported, setExported] = useState<string | null>(null)
-
-  async function load() {
-    setState('loading')
-    setError(null)
-    try {
-      const [summaryData, eventsData] = await Promise.all([
-        fetchDiagnosticsSummary(),
-        fetchDiagnosticsEvents(undefined, 50),
-      ])
-      setSummary(summaryData)
-      setEvents(eventsData)
-      setState('ready')
-    } catch (err) {
-      setState('error')
-      setError(err instanceof Error ? err.message : 'Could not load diagnostics')
-    }
-  }
-
+  // A second manual-copy attempt can request focus without changing the visible status.
   useEffect(() => {
-    void load()
-  }, [])
-
-  async function handleClear() {
-    if (!confirmingClear) {
-      setConfirmingClear(true)
+    if (busy || !pendingRef.current) return
+    const { target, origin } = pendingRef.current
+    pendingRef.current = null
+    const active = document.activeElement
+    if (
+      active &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      active !== origin
+    ) {
       return
     }
-    setClearing(true)
-    try {
-      await clearDiagnostics()
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not clear diagnostics')
-    } finally {
-      setClearing(false)
-      setConfirmingClear(false)
-    }
+    nodesRef.current[target]?.focus()
+  })
+
+  return {
+    ref: (target: FocusTarget) => (el: HTMLElement | null) => {
+      nodesRef.current[target] = el
+    },
+    queue: (target: FocusTarget, origin: HTMLElement) => {
+      pendingRef.current = { target, origin }
+    },
   }
+}
 
-  async function handleExport() {
-    setExported(null)
-    try {
-      const payload = await exportDiagnostics()
-      setExported(JSON.stringify(payload.export, null, 2))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not export diagnostics')
-    }
-  }
-
-  if (state === 'loading') {
-    return <p className="text-sm text-gray-400 py-4">Loading local diagnostics…</p>
-  }
-
-  if (state === 'error' || !summary) {
-    return <p className="text-sm text-red-600 py-4">{error ?? 'Diagnostics are unavailable.'}</p>
-  }
-
-  const categories = Object.keys(summary.by_category) as DiagnosticsCategory[]
-  const categoriesList = categories.length
-    ? categories
-    : (Object.keys(CATEGORY_LABELS) as DiagnosticsCategory[])
-
+function DiagnosticsTitle() {
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-semibold text-gray-800">Local diagnostics</h2>
-        <p className="text-sm text-gray-500">
-          Performance and reliability events stored on this device. No question text, health values,
-          routes, or files are recorded.
-        </p>
-      </div>
-
-      {error && <p className="text-sm text-red-600">{error}</p>}
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <StatCard label="Events recorded" value={formatNumber(summary.total_events)} />
-        <StatCard
-          label="Cache hit rate"
-          value={
-            summary.cache.hit_rate === null ? '—' : `${formatNumber(summary.cache.hit_rate * 100)}%`
-          }
-        />
-        <StatCard label="Cache hits" value={formatNumber(summary.cache.hits)} />
-        <StatCard label="Cache misses" value={formatNumber(summary.cache.misses)} />
-      </div>
-
-      <section aria-label="Average latency by area">
-        <h3 className="mb-2 text-sm font-medium text-gray-700">Average latency by area</h3>
-        <div className="overflow-hidden rounded-md border border-gray-200">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-gray-50 text-xs uppercase text-gray-500">
-              <tr>
-                <th className="px-3 py-2 font-medium">Area</th>
-                <th className="px-3 py-2 font-medium">Events</th>
-                <th className="px-3 py-2 font-medium">Mean</th>
-                <th className="px-3 py-2 font-medium">p95</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {categoriesList.map((category) => {
-                const stats = summary.by_category[category]
-                return (
-                  <tr key={category} className="text-gray-700">
-                    <td className="px-3 py-2">{CATEGORY_LABELS[category] ?? category}</td>
-                    <td className="px-3 py-2">{stats ? formatNumber(stats.count) : '0'}</td>
-                    <td className="px-3 py-2">{durationLabel(stats?.mean_duration_ms)}</td>
-                    <td className="px-3 py-2">{durationLabel(stats?.p95_duration_ms)}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section aria-label="Recent local events">
-        <h3 className="mb-2 text-sm font-medium text-gray-700">Recent events</h3>
-        <div className="overflow-hidden rounded-md border border-gray-200">
-          {events && events.events.length > 0 ? (
-            <table className="w-full text-left text-sm">
-              <tbody className="divide-y divide-gray-100">
-                {events.events.map((event) => (
-                  <tr key={event.id} className="text-gray-700">
-                    <td className="px-3 py-2 font-medium">
-                      {CATEGORY_LABELS[event.category as DiagnosticsCategory] ?? event.category}
-                    </td>
-                    <td className="px-3 py-2">{event.name}</td>
-                    <td className="px-3 py-2">{durationLabel(event.duration_ms)}</td>
-                    <td className="px-3 py-2 text-xs text-gray-400">{event.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <p className="px-3 py-4 text-sm text-gray-400">No events recorded yet.</p>
-          )}
-        </div>
-      </section>
-
-      <div className="flex flex-wrap gap-3">
-        <button
-          type="button"
-          onClick={handleClear}
-          disabled={clearing}
-          className="rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
-        >
-          {confirmingClear
-            ? 'Confirm: clear diagnostics?'
-            : clearing
-              ? 'Clearing…'
-              : 'Clear diagnostics'}
-        </button>
-        <button
-          type="button"
-          onClick={handleExport}
-          className="rounded-md border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-        >
-          Export redacted JSON
-        </button>
-      </div>
-
-      {exported && (
-        <pre className="max-h-64 overflow-auto rounded-md bg-gray-900 p-3 text-xs text-green-100">
-          {exported}
-        </pre>
-      )}
+    <div className="tti-diag-title-group">
+      <h2 className="tti-diag-title">Local diagnostics</h2>
+      <p className="tti-diag-subtitle">
+        Stored on the computer running Talk to It only. No prompts, health values, routes, or files.
+      </p>
     </div>
   )
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
+export function DiagnosticsView() {
+  const data = useDiagnosticsData(RECENT_EVENTS_LIMIT)
+  const { summary, pendingOp } = data
+  const actionBusy = pendingOp !== null
+  const refreshing = pendingOp === 'refresh'
+  const clearing = pendingOp === 'clear'
+  const [showAllEvents, setShowAllEvents] = useState(false)
+  const focus = useDiagnosticsFocus(actionBusy)
+  const retentionHeadingId = useId()
+
+  function refreshFrom(
+    origin: HTMLElement,
+    retryTarget?: 'retry-error' | 'retry-summary' | 'retry-events',
+  ) {
+    void data.refresh(({ summaryOk, eventsOk }) => {
+      if (retryTarget === 'retry-events') {
+        focus.queue(eventsOk ? 'events-heading' : 'retry-events', origin)
+      } else {
+        focus.queue(retryTarget && !summaryOk ? retryTarget : 'refresh', origin)
+      }
+    })
+  }
+
+  function handleExport(origin: HTMLElement) {
+    void data.exportRedacted((outcome) => {
+      focus.queue(outcome === 'exported' ? 'copy' : 'export', origin)
+    })
+  }
+
+  function handleCopyExport(origin: HTMLElement) {
+    void data.copyExport((outcome) => {
+      focus.queue(outcome === 'copied' ? 'copy' : 'manual-copy', origin)
+    })
+  }
+
+  function handleConfirmClear(origin: HTMLElement) {
+    void data.confirmClear((outcome) => {
+      if (outcome.status === 'clear-failed') {
+        focus.queue('clear', origin)
+        return
+      }
+      setShowAllEvents(false)
+      focus.queue(
+        !outcome.summaryOk ? 'retry-error' : !outcome.eventsOk ? 'retry-events' : 'clear-notice',
+        origin,
+      )
+    })
+  }
+
+  if (!summary && (refreshing || clearing)) {
+    return (
+      <div className="tti-diag">
+        <div role="status" className="tti-diag-sheet tti-diag-state-card">
+          {refreshing ? 'Loading local diagnostics…' : 'Clearing local diagnostics…'}
+        </div>
+      </div>
+    )
+  }
+
+  if (!summary) {
+    return (
+      <div className="tti-diag">
+        <DiagnosticsTitle />
+
+        <div role="alert" className="tti-diag-sheet tti-diag-error-card">
+          {data.clearedReloadFailed ? (
+            <>
+              <p className="tti-diag-error-title">
+                Local diagnostics were cleared on the computer running Talk to It, but reloading the
+                empty view failed.
+              </p>
+              {data.summaryError ? (
+                <p className="tti-diag-error-detail">{data.summaryError}</p>
+              ) : null}
+            </>
+          ) : (
+            <p className="tti-diag-error-detail">
+              {data.summaryError ?? 'Diagnostics are unavailable.'}
+            </p>
+          )}
+          <div>
+            <button
+              ref={focus.ref('retry-error')}
+              type="button"
+              onClick={(event) => refreshFrom(event.currentTarget, 'retry-error')}
+              disabled={actionBusy}
+              className={ACTION_BUTTON_CLASSES.neutral}
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const statusBreakdown = buildStatusBreakdown(summary.status_counts)
+  const latencyRows = buildLatencyRows(summary.by_category)
+  const cacheOutcomeItems = buildCacheOutcomeBreakdown(summary.cache_outcomes)
+  const recentEvents = (data.events?.events ?? []).slice(0, RECENT_EVENTS_LIMIT)
+
   return (
-    <div className="rounded-md border border-gray-200 bg-white p-3">
-      <p className="text-xs uppercase tracking-wide text-gray-400">{label}</p>
-      <p className="mt-1 text-xl font-semibold text-gray-800">{value}</p>
+    <div className="tti-diag">
+      <header className="tti-diag-header">
+        <DiagnosticsTitle />
+        <div className="tti-diag-actions">
+          <button
+            ref={focus.ref('refresh')}
+            type="button"
+            onClick={(event) => refreshFrom(event.currentTarget)}
+            disabled={actionBusy}
+            className={ACTION_BUTTON_CLASSES.neutral}
+          >
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+          <button
+            ref={focus.ref('export')}
+            type="button"
+            onClick={(event) => handleExport(event.currentTarget)}
+            disabled={actionBusy}
+            className={ACTION_BUTTON_CLASSES.accent}
+          >
+            {pendingOp === 'export' ? 'Exporting…' : 'Export redacted JSON'}
+          </button>
+        </div>
+      </header>
+
+      {data.clearNotice ? (
+        <p
+          ref={focus.ref('clear-notice')}
+          tabIndex={-1}
+          role="status"
+          className={`tti-diag-banner tti-diag-banner-success ${FOCUS_RING}`}
+        >
+          {data.clearNotice}
+        </p>
+      ) : null}
+
+      {data.summaryError ? (
+        <div role="alert" className="tti-diag-banner tti-diag-banner-warning">
+          <div className="tti-diag-banner-body">
+            <p className="tti-diag-banner-title">{data.summaryError}</p>
+            <p className="tti-diag-banner-note">
+              Showing the previous summary because the refresh failed.
+            </p>
+          </div>
+          <button
+            ref={focus.ref('retry-summary')}
+            type="button"
+            onClick={(event) => refreshFrom(event.currentTarget, 'retry-summary')}
+            disabled={actionBusy}
+            className={ACTION_BUTTON_CLASSES.warning}
+          >
+            {refreshing ? 'Refreshing…' : 'Retry'}
+          </button>
+        </div>
+      ) : null}
+
+      {data.exportError ? (
+        <p role="alert" className="tti-diag-banner tti-diag-banner-danger">
+          {data.exportError}
+        </p>
+      ) : null}
+
+      {data.exportedJson ? (
+        <DiagnosticsExportPanel
+          exportedJson={data.exportedJson}
+          copyStatus={data.copyStatus}
+          disabled={clearing}
+          copyButtonRef={focus.ref('copy')}
+          manualTextareaRef={focus.ref('manual-copy')}
+          onCopy={handleCopyExport}
+          onDismiss={(origin) => {
+            if (data.dismissExport()) focus.queue('export', origin)
+          }}
+        />
+      ) : null}
+
+      <DiagnosticsOverviewStrip
+        totalEvents={summary.total_events}
+        areaCount={summary.by_category ? latencyRows.length : null}
+        failureCount={summary.status_counts ? statusBreakdown.failureCount : null}
+        noticeCount={statusBreakdown.noticeCount}
+        cacheHits={summary.cache?.hits ?? null}
+        cacheMisses={summary.cache?.misses ?? null}
+        cacheHitRate={summary.cache?.hit_rate ?? null}
+      />
+
+      <DiagnosticsLatencyTable rows={latencyRows} />
+
+      <DiagnosticsBreakdownCards
+        statusBreakdown={statusBreakdown}
+        cacheOutcomeItems={cacheOutcomeItems}
+      />
+
+      <DiagnosticsRecentEventsSection
+        recentEvents={recentEvents}
+        totalRetainedEvents={
+          data.summaryError || data.eventsError || summary.total_events < recentEvents.length
+            ? null
+            : summary.total_events
+        }
+        eventsError={data.eventsError}
+        showAllEvents={showAllEvents}
+        actionBusy={actionBusy}
+        refreshing={refreshing}
+        headingRef={focus.ref('events-heading')}
+        retryButtonRef={focus.ref('retry-events')}
+        onToggleShowAll={() => setShowAllEvents((prev) => !prev)}
+        onRetry={(origin) => refreshFrom(origin, 'retry-events')}
+      />
+
+      <section aria-labelledby={retentionHeadingId} className="tti-diag-section">
+        <div className="tti-diag-section-head">
+          <h3 id={retentionHeadingId} className="tti-diag-section-title">
+            Local retention
+          </h3>
+        </div>
+        <div className="tti-diag-sheet tti-diag-retention-sheet">
+          <div className="tti-diag-retention-row">
+            <p className="tti-diag-retention-copy">
+              Deletes local performance events only. Health data, cached answers, and chat history
+              are not affected.
+            </p>
+            <div className="tti-diag-actions">
+              {data.confirmingClear ? (
+                <>
+                  <button
+                    ref={focus.ref('confirm-clear')}
+                    type="button"
+                    onClick={(event) => handleConfirmClear(event.currentTarget)}
+                    disabled={actionBusy}
+                    className={ACTION_BUTTON_CLASSES.danger}
+                  >
+                    {clearing ? 'Clearing…' : 'Confirm: clear diagnostics?'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      if (data.cancelClear()) focus.queue('clear', event.currentTarget)
+                    }}
+                    disabled={clearing}
+                    className={ACTION_BUTTON_CLASSES.neutral}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  ref={focus.ref('clear')}
+                  type="button"
+                  onClick={(event) => {
+                    if (data.startClear()) focus.queue('confirm-clear', event.currentTarget)
+                  }}
+                  disabled={actionBusy}
+                  className={ACTION_BUTTON_CLASSES.dangerOutline}
+                >
+                  {clearing ? 'Clearing…' : 'Clear diagnostics'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {data.clearError ? (
+            <p role="alert" className="tti-diag-retention-error">
+              {data.clearError}
+            </p>
+          ) : null}
+        </div>
+      </section>
     </div>
   )
 }

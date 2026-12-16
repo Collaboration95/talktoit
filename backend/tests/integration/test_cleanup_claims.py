@@ -22,10 +22,8 @@ from tests.integration.test_dataset_crash_recovery import _child
 from tests.integration.test_legacy_deletion_authority import write_old_intent
 from tests.integration.test_safety_review_corrections import leave_pending_retirement
 
-
-@pytest.fixture
-def safety_dataset(tmp_path, monkeypatch):
-    return ownership.safety_dataset.__wrapped__(tmp_path, monkeypatch)
+# Share the fixture itself: pytest registers it under this module attribute.
+safety_dataset = ownership.safety_dataset
 
 
 def records(root):
@@ -158,6 +156,7 @@ def test_artifact_capture_preserves_replacement_directory_and_parent(
 
     monkeypatch.setattr(os, "rename", capture)
     monkeypatch.setattr(claims, "claim_boundary", boundary)
+    item = None
     for _ in range(3):
         recover_imports(lifecycle, AppStateRepository())
         assert (parent / "parent-sentinel").read_bytes() == b"keep parent"
@@ -169,7 +168,7 @@ def test_artifact_capture_preserves_replacement_directory_and_parent(
     assert events == [seam]
     if seam == "before_capture":
         assert (original / "records-0000-0000.parquet").is_file()
-        assert item["state"] == "QUARANTINED"
+        assert item is not None and item["state"] == "QUARANTINED"
 
 
 CLAIM_CHILD = """
@@ -272,16 +271,19 @@ def test_claim_process_death_replays_original_authority_without_refresh(tmp_path
     )
     run_claim(tmp_path, point, expected=73)
     before = next(iter(records(tmp_path)))
+    after = None
     for _ in range(2):
         run_claim(tmp_path)
         assert not source.exists()
         after = next(iter(records(tmp_path)))
         assert after["expected"] == before["expected"]
         assert after["state"] == "CLEANED"
+    assert after is not None
+    payload = Path(after["namespace"]) / "payload"
     if kind == "directory":
-        assert list((Path(after["namespace"]) / "payload").iterdir()) == []
+        assert list(payload.iterdir()) == []
     else:
-        assert not (Path(after["namespace"]) / "payload").exists()
+        assert not payload.exists()
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])

@@ -117,9 +117,7 @@ def test_v8_database_adds_canonical_plan_column_and_keeps_data(tmp_path) -> None
     repo.migrate()
     assert repo.schema_version() == APP_STATE_SCHEMA_VERSION
 
-    response, plan = repo.get_cached_entry("show-my-last-run", "ds_one")
-    assert response == '{"answer":"pre-v9"}'
-    assert plan is None
+    assert repo.get_cached_entry("show-my-last-run", "ds_one") == ('{"answer":"pre-v9"}', None)
 
     probe = sqlite3.connect(path)
     try:
