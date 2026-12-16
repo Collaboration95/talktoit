@@ -2,7 +2,7 @@
 
 **Explore your Apple Health export in plain English, on your own computer.**
 
-Talk to It imports an Apple Health ZIP or XML into a local DuckDB database so you can ask plain-English questions in Chat, inspect interactive workout routes, and track steps, activity rings and training volume on Dashboard. Built-in questions and the synthetic demo run locally with no model download, API key or personal export.
+Ask “Show my last run” to see distance and heart rate, then open the workout to explore its route. Built-in questions run locally without an API key or model download. Try the demo with synthetic data, or import your own Apple Health ZIP or XML.
 
 [Try the demo](#try-the-demo) · [Import your data](#import-your-data) · [Using the app](#using-the-app) · [Privacy](#privacy) · [Contributing](CONTRIBUTING.md) · [Developer guide](docs/ENGINEERING.md)
 
@@ -12,13 +12,21 @@ Talk to It imports an Apple Health ZIP or XML into a local DuckDB database so yo
   <a href="docs/images/dashboard-phone.png"><img src="docs/images/dashboard-phone.png" width="31%" alt="Dashboard showing 65,221 steps for 4–10 June 2026, 10,100 steps on 10 June, Draft in Chat and Activity Rings"></a>
 </p>
 
-*Synthetic ten-day demo (`make demo`, 1–10 June). Ask **Show my last run** to inspect the 5 June 8.5 km run and open its workout details. Ask **Show my daily steps this month** to step through daily totals ending at 10,100 on 10 June. Switch to **Dashboard** to see the 65,221 seven-day total for 4–10 June alongside Activity Rings, or choose **Draft in Chat** to prefill an average-steps question. Select any screenshot to open the full PNG.*
+Synthetic ten-day demo (`make demo`, 1–10 June). Select any screenshot to open the full PNG:
+
+- **Chat run:** Ask **Show my last run** to inspect the 5 June 8.5 km run and open its workout details.
+- **Step trend:** Ask **Show my daily steps this month** to step through daily totals ending at 10,100 on 10 June.
+- **Dashboard:** View the 65,221 seven-day step total (4–10 June) alongside Activity Rings, or choose **Draft in Chat** to prefill an average-steps question.
 
 ## Try the demo
 
-Run the local synthetic demo on macOS or Linux with Bash, Make, [uv](https://docs.astral.sh/uv/), Python 3.12+ and Node 20.x (at least 20.19, with `npm` running on that Node 20 runtime). If another Node version is first on `PATH`, switch with your version manager (such as `nvm install`) or prepend your Node 20 `bin` directory before `make install`. An authenticated GitHub CLI (`gh auth login`) is only needed for the clone command below. If you already have the source, start from the repository root at `make install` with no GitHub account required.
+Prerequisites:
 
-Both demos load temporary synthetic data through the real importer and need no personal export, API key or model download. Each blocks model calls, changes to settings and additional imports.
+- **Platform and tools:** macOS or Linux with Bash, Make, [uv](https://docs.astral.sh/uv/) and Python 3.12+.
+- **Node:** Node 20.x (20.19+ with `npm` on that Node 20 runtime). If another Node version is first on `PATH`, switch with your version manager (such as `nvm install`) or prepend your Node 20 `bin` directory before `make install`.
+- **Cloning (optional):** `gh auth login` is only needed for `gh repo clone` below. If you already have the source, start at `make install` from the repository root with no GitHub account required.
+
+Both demos load temporary synthetic data through the real importer and block model calls, settings changes and additional imports.
 
 ```sh
 gh repo clone Collaboration95/talktoit
@@ -30,7 +38,7 @@ make demo
 
 Open the printed loopback URL. The ten-day demo covers 1 to 10 June with three workouts and two saved GPS routes, including the 5 June run. Press Ctrl-C to stop the demo and remove its temporary database and history.
 
-1. Ask **Show my last run** to see the 46-minute, 8.5 km run on 5 June, or ask **Show my daily steps this month** (10,100 steps on 10 June) and switch to **Dashboard** to see the 65,221 seven-day total for 4–10 June and **Draft in Chat**. Ask **Show my last 5 workouts** (in the ten-day demo this lists all three sessions), open any workout by title, or filter by activity and source in **Dashboard** under **All**.
+1. Ask **Show my last run** to see the 46-minute, 8.5 km run on 5 June, or ask **Show my last 5 workouts** (all three sessions in the ten-day demo). Open any workout by title, or filter by activity and source in **Dashboard** under **All**.
 2. From the 5 June run, choose **Open workout details** and **Expand route** (shown as an icon on a phone). Drag to rotate, try **Overhead** (**2D** on narrow screens), or play the 20-second tour. Watch the marker pause halfway through. The hatched band shows two minutes of samples at the same location.
 3. Tap the elevation profile, choose **Measure**, then tap another point. Read the elapsed time, distance and net elevation change for the yellow section. Choose **Height ×20** to see the same section at **×1**. The recorded elevation and measurements stay the same. **Clear** leaves the second point selected. Press **Esc** twice to return to chat.
 
