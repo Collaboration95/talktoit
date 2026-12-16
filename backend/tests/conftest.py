@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import socket
 from collections.abc import Iterator
@@ -34,6 +35,12 @@ def pytest_configure(config: pytest.Config) -> None:
     patch.setenv("TTI_LOCAL_AUTOSTART", "0")
     patch.setenv("TTI_LOCAL_STOP_ON_EXIT", "0")
     patch.setattr(client, "_env_loaded", True)
+    # Python 3.14 on Linux defaults to forkserver, whose AF_UNIX control socket
+    # is blocked by the _no_network socket.socket.connect guard.
+    prior = multiprocessing.get_start_method(allow_none=True)
+    if (prior or multiprocessing.get_all_start_methods()[0]) == "forkserver":
+        multiprocessing.set_start_method("spawn", force=True)
+        config.add_cleanup(lambda: multiprocessing.set_start_method(prior, force=True))
 
 
 def _no_network(*_args: object, **_kwargs: object) -> NoReturn:

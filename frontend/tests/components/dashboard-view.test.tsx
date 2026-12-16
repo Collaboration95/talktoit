@@ -1323,7 +1323,7 @@ describe('DashboardView', () => {
     const { requests, stop } = observeApiAndHealth()
     try {
       render(<DashboardView />)
-      await screen.findByRole('button', { name: /back to list/i })
+      await screen.findByRole('heading', { name: 'Running' })
       expect(requests).toEqual([
         '/api/dashboard/workouts/1?fingerprint=0123456789abcdef&dataset=ds_alpha',
       ])
@@ -1382,7 +1382,7 @@ describe('DashboardView', () => {
       expect(requests).toEqual([])
       requests.length = 0
       await popTo(savedSearch)
-      await screen.findByRole('button', { name: /back to list/i })
+      await screen.findByRole('heading', { name: 'Running' })
       expect(requests).toEqual([detailUrl])
       requests.length = 0
       await user.click(screen.getByRole('button', { name: /back to list/i }))
