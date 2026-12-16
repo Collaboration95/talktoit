@@ -12,19 +12,17 @@ Ask “Show my last run” to see distance and heart rate, then open the workout
   <a href="docs/images/dashboard-phone.png"><img src="docs/images/dashboard-phone.png" width="31%" alt="Dashboard showing 65,221 steps for 4–10 June 2026, 10,100 steps on 10 June, Draft in Chat and Activity Rings"></a>
 </p>
 
-Synthetic ten-day demo (`make demo`, 1–10 June). Select any screenshot to open the full PNG:
+These screenshots use the ten-day demo (1–10 June). Select one to see it full size.
 
-- **Chat run:** Ask **Show my last run** to inspect the 5 June 8.5 km run and open its workout details.
-- **Step trend:** Ask **Show my daily steps this month** to step through daily totals ending at 10,100 on 10 June.
-- **Dashboard:** View the 65,221 seven-day step total (4–10 June) alongside Activity Rings, or choose **Draft in Chat** to prefill an average-steps question.
+- Ask **Show my last run** to open the 8.5 km run from 5 June.
+- Ask **Show my daily steps this month** and use the arrows to inspect each day. The demo ends on 10 June with 10,100 steps.
+- Open **Dashboard** to see all 65,221 steps for 4–10 June alongside Activity Rings. Choose **Draft in Chat** to start a question about your daily average.
 
 ## Try the demo
 
-Prerequisites:
-
-- **Platform and tools:** macOS or Linux with Bash, Make, [uv](https://docs.astral.sh/uv/) and Python 3.12+.
-- **Node:** Node 20.x (20.19+ with `npm` on that Node 20 runtime). If another Node version is first on `PATH`, switch with your version manager (such as `nvm install`) or prepend your Node 20 `bin` directory before `make install`.
-- **Cloning (optional):** `gh auth login` is only needed for `gh repo clone` below. If you already have the source, start at `make install` from the repository root with no GitHub account required.
+- Use macOS or Linux with Bash, Make, [uv](https://docs.astral.sh/uv/) and Python 3.12 or later.
+- Use Node 20.x (at least 20.19) with npm on the same runtime. If you use nvm, run `nvm install` in the repository first.
+- The clone command uses GitHub CLI with `gh auth login`. If you already have the source, start at `make install` in the repository root. No GitHub account is needed to run the demo.
 
 Both demos load temporary synthetic data through the real importer and block model calls, settings changes and additional imports.
 
